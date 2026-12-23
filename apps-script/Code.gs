@@ -334,10 +334,27 @@ function getDepartmentsSheet_() {
 function getFolder_() {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty("DRIVE_FOLDER_ID");
-  if (id) return DriveApp.getFolderById(id);
+  if (id) {
+    // ゴミ箱に入れたフォルダも ID で開けてしまう。そのまま使うと、新しい領収書が
+    // ゴミ箱の中に保存されて30日後に消えるので、ゴミ箱・削除済みなら作り直す。
+    try {
+      const saved = DriveApp.getFolderById(id);
+      if (!saved.isTrashed()) return saved;
+    } catch (err) {
+      // 完全に削除済み
+    }
+  }
   const name = "経費領収書";
   const it = DriveApp.getFoldersByName(name);
-  const folder = it.hasNext() ? it.next() : DriveApp.createFolder(name);
+  let folder = null;
+  while (it.hasNext()) {
+    const f = it.next();
+    if (!f.isTrashed()) {
+      folder = f;
+      break;
+    }
+  }
+  if (!folder) folder = DriveApp.createFolder(name);
   props.setProperty("DRIVE_FOLDER_ID", folder.getId());
   return folder;
 }

@@ -936,4 +936,36 @@ console.log("✓ よく使う申請（登録・上書き・重複・上限・本
 }
 console.log("✓ 支払区分（スタッフは立替のみ）・定期経費（支払日・月末・ドルは未確定・二重計上なし・終了月・さかのぼり上限）・金額の確定");
 
+// 領収書フォルダ: ゴミ箱に入れられたら、保存先を作り直す（ゴミ箱の中に保存しない）
+{
+  const made = [];
+  const folder = (id, trashed) => ({ getId: () => id, isTrashed: () => trashed });
+  const store = { old: folder("old", true) };
+  sandbox.DriveApp = {
+    getFolderById: (id) => {
+      if (!store[id]) throw new Error("not found");
+      return store[id];
+    },
+    getFoldersByName: () => {
+      const list = [store.old];
+      return { hasNext: () => list.length > 0, next: () => list.shift() };
+    },
+    createFolder: (name) => {
+      const f = folder("new" + made.length, false);
+      store[f.getId()] = f;
+      made.push(name);
+      return f;
+    },
+  };
+  props.DRIVE_FOLDER_ID = "old";
+  assert.strictEqual(g.getFolder_().getId(), "new0", "ゴミ箱のフォルダは使わず作り直す");
+  assert.deepStrictEqual(made, ["経費領収書"]);
+  assert.strictEqual(props.DRIVE_FOLDER_ID, "new0", "新しいフォルダを覚える");
+  assert.strictEqual(g.getFolder_().getId(), "new0", "次からは作り直さない");
+  props.DRIVE_FOLDER_ID = "gone";
+  assert.strictEqual(g.getFolder_().getId(), "new1", "完全に消えていても作り直す");
+  sandbox.DriveApp = {};
+}
+console.log("✓ 領収書フォルダ（ゴミ箱・削除済みなら作り直す）");
+
 console.log("\nすべて成功");
