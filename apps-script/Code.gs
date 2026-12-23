@@ -794,14 +794,20 @@ function actionUpsertUser_(body) {
  * - コードはパスワードと同じ列（パスワードハッシュ・ソルト）にハッシュで保存する。
  *   シートを見てもコードは分からないので、忘れたら再発行する。
  *   通常版の「IDとパスワード」でログインするときは、コードがパスワードとして通る。
- * - 数字だけの8桁（1億通り）。スマホの数字キーで打てるようにした。
- *   失敗のたびに1秒待たせるうえ、Apps Script の1日の実行時間の枠では
- *   1日に数万回しか試せないので、総当たりは現実的でない。
- * - 以前の英数字のコード（紛らわしい文字を除いた32文字）も、再発行するまでそのまま使える
- *   （normalizeAccessCode_ が英字も残す）。
+ * - 数字だけの6桁（100万通り）。スマホの数字キーで打てるようにした。
+ * - 6桁は総当たりに弱いので、コードでのログインの失敗が全体で1時間に
+ *   LOGIN_CODE_FAIL_LIMIT 回を超えたら、しばらくコードでのログインを止める
+ *   （checkLoginCodeThrottle_）。止めている間は正しいコードでも入れないが、
+ *   管理者は「IDとパスワード」でログインできる。失敗のたびに1秒待たせるのも続ける。
+ * - 以前の8桁のコード（英数字・数字）も、再発行するまでそのまま使える
+ *   （normalizeAccessCode_ が英字も残し、ACCESS_CODE_LEGACY_LENGTH の長さも照合する）。
  */
 const ACCESS_CODE_ALPHABET = "0123456789";
-const ACCESS_CODE_LENGTH = 8;
+const ACCESS_CODE_LENGTH = 6;
+const ACCESS_CODE_LEGACY_LENGTH = 8;
+const LOGIN_CODE_FAIL_LIMIT = 20; // 1時間あたり（全利用者の合計）
+const LOGIN_CODE_FAIL_WINDOW_SEC = 3600;
+const LOGIN_CODE_FAIL_KEY = "loginCodeFails";
 
 /** 入力のゆれ（小文字・ハイフン・空白）を吸収する */
 function normalizeAccessCode_(code) {
@@ -826,9 +832,32 @@ function generateAccessCode_() {
   return out;
 }
 
-/** 表示用（1234-5678） */
+/** 表示用（123-456） */
 function formatAccessCode_(code) {
-  return code.slice(0, 4) + "-" + code.slice(4);
+  const half = Math.ceil(code.length / 2);
+  return code.slice(0, half) + "-" + code.slice(half);
+}
+
+/** コードでのログインの失敗回数（この1時間・全体）。止めているなら例外 */
+function checkLoginCodeThrottle_() {
+  const n = Number(CacheService.getScriptCache().get(LOGIN_CODE_FAIL_KEY)) || 0;
+  if (n >= LOGIN_CODE_FAIL_LIMIT) {
+    throw new Error(
+      "ログインの失敗が続いたため、利用コードでのログインをしばらく止めています。1時間ほどしてからもう一度試してください"
+    );
+  }
+}
+
+function recordLoginCodeFailure_() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const cache = CacheService.getScriptCache();
+    const n = (Number(cache.get(LOGIN_CODE_FAIL_KEY)) || 0) + 1;
+    cache.put(LOGIN_CODE_FAIL_KEY, String(n), LOGIN_CODE_FAIL_WINDOW_SEC);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /** コードに一致する利用者（無ければ null）。利用者数ぶんハッシュを計算する */
@@ -844,9 +873,14 @@ function findUserByAccessCode_(code, users) {
 
 function actionLoginCode_(body) {
   if (!usersExist_()) throw new Error("初期設定（管理者作成）が必要です");
+  checkLoginCodeThrottle_();
   const code = normalizeAccessCode_(body.code);
-  const rec = code.length === ACCESS_CODE_LENGTH ? findUserByAccessCode_(code) : null;
+  const rec =
+    code.length === ACCESS_CODE_LENGTH || code.length === ACCESS_CODE_LEGACY_LENGTH
+      ? findUserByAccessCode_(code)
+      : null;
   if (!rec) {
+    recordLoginCodeFailure_();
     Utilities.sleep(1000); // 総当たりを遅らせる
     throw new Error("利用コードが違います");
   }

@@ -137,6 +137,7 @@ function renameSheet(sheet, newName) {
   sheets[newName] = sheet;
 }
 const props = {};
+const cacheStore = {};
 const sandbox = {
   console,
   PropertiesService: {
@@ -167,6 +168,8 @@ const sandbox = {
     getUuid: () => "uuid",
   },
   DriveApp: {},
+  CacheService: { getScriptCache: () => ({ get: (k) => cacheStore[k] || null, put: (k, v) => { cacheStore[k] = v; } }) },
+  LockService: { getScriptLock: () => ({ waitLock: () => {}, tryLock: () => true, releaseLock: () => {} }) },
   ContentService: { createTextOutput: () => ({ setMimeType: () => ({}) }) },
   ScriptApp: {},
   Logger: { log: () => {} },
@@ -570,11 +573,11 @@ let bossPassword = "adminpass";
   usersSheet.appendRow(["boss", "管理者", g.hashPassword_("adminpass", salt0), salt0, "admin", true, "", "本部"]);
   const adminToken = g.actionLogin_({ username: "boss", password: "adminpass" }).token;
 
-  // コードの形: 数字だけの8桁。どの数字も出る（偏りで抜ける数字がない）
+  // コードの形: 数字だけの6桁。どの数字も出る（偏りで抜ける数字がない）
   const digitsSeen = new Set();
   for (let i = 0; i < 200; i++) {
     const c = g.generateAccessCode_();
-    assert.ok(/^[0-9]{8}$/.test(c), "コードは数字8桁: " + c);
+    assert.ok(/^[0-9]{6}$/.test(c), "コードは数字6桁: " + c);
     for (const ch of c) digitsSeen.add(ch);
   }
   assert.strictEqual(digitsSeen.size, 10, "0〜9がすべて出る");
@@ -590,7 +593,7 @@ let bossPassword = "adminpass";
 
   // 一般ユーザーは発行できない
   const issued = g.actionIssueAccessCode_({ token: adminToken, user: { displayName: "山田", department: "人材" } });
-  assert.ok(/^[0-9]{4}-[0-9]{4}$/.test(issued.code), "表示用は 1234-5678: " + issued.code);
+  assert.ok(/^[0-9]{3}-[0-9]{3}$/.test(issued.code), "表示用は 123-456: " + issued.code);
   const row = usersSheet.rows[usersSheet.rows.length - 1];
   assert.strictEqual(row[0], issued.username, "ユーザーIDは自動で振られる");
   assert.ok(/^u[0-9]{6}$/.test(row[0]), "ユーザーIDの形: " + row[0]);
@@ -947,6 +950,21 @@ console.log("✓ よく使う申請（登録・上書き・重複・上限・本
   assert.strictEqual(g.statusPayload_().features.recurring, true);
 }
 console.log("✓ 支払区分（スタッフは立替のみ）・定期経費（支払日・月末・ドルは未確定・二重計上なし・終了月・さかのぼり上限）・金額の確定");
+
+// 利用コード: 失敗が続いたら、しばらくコードでのログインを止める（6桁の総当たり対策）
+{
+  for (const k of Object.keys(cacheStore)) delete cacheStore[k];
+  const limit = val("LOGIN_CODE_FAIL_LIMIT");
+  for (let i = 0; i < limit; i++) {
+    assert.throws(() => g.actionLoginCode_({ code: "000000" }), /利用コードが違います/);
+  }
+  assert.throws(() => g.actionLoginCode_({ code: "000000" }), /しばらく止めています/, "上限を超えたら止める");
+  assert.strictEqual(Number(cacheStore[val("LOGIN_CODE_FAIL_KEY")]), limit, "止めている間は数えない");
+  for (const k of Object.keys(cacheStore)) delete cacheStore[k];
+  // 桁数の違う入力は照合しない（失敗には数える）
+  assert.throws(() => g.actionLoginCode_({ code: "12345" }), /利用コードが違います/);
+}
+console.log("✓ 利用コードの失敗が続いたら一時停止");
 
 // 領収書フォルダ: ゴミ箱に入れられたら、保存先を作り直す（ゴミ箱の中に保存しない）
 {
