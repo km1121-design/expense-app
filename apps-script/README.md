@@ -372,7 +372,9 @@ createdAt, department`。`department` は `人材,BAR` のようにカンマ区�
     `{action:"deleteRecurring", token, id}` … 定期経費（サブスクなど会社払い）の一覧・登録・削除
     （admin のみ）。保存すると支払日を過ぎた月の分をすぐに計上し、`posted` で返す。
     `bootstrap` / `list` も、その日に初めて呼ばれたときに計上する
-  - `{action:"updateAmount", token, id, amount}` … 金額を直して「金額未確定」を消す
+  - `{action:"update", token, id, fields}` … 申請の修正（user は自分の申請だけ、admin は全件。
+    `fields` に入れた項目だけを書き換える。`imageBase64` で領収書を差し替え）
+  - `{action:"updateAmount", token, id, amount}` … （今の画面は使わない）金額を直して「金額未確定」を消す
     （ドル払いの確定用。admin のみ）
   - `{action:"delete", token, id}` … 取消（user は自分の申請だけ、admin は全件。
     画像もゴミ箱へ）

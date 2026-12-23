@@ -216,7 +216,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card);
 }
-.mine b { font-variant-numeric: tabular-nums; }
+.mine b { display: inline-block; font-variant-numeric: tabular-nums; }
 .mine span:last-child { color: var(--accent); font-size: 14px; white-space: nowrap; }
 
 /* ---------- 一覧: 操作の帯 ---------- */
@@ -239,7 +239,8 @@ label.inline { flex-direction: row; align-items: center; gap: 6px; white-space: 
 .listLayout { display: block; }
 .summary { gap: 14px; }
 .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-body:not(.is-admin) .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } /* スタッフは3つ */
+.kpis .kpi--main { grid-column: 1 / -1; }
+.kpi--main .kpi__value { font-size: 24px; }
 .kpi { background: #f8f9fb; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .kpi__label { font-size: 12px; color: var(--muted); }
 .kpi__value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -283,9 +284,7 @@ body:not(.is-admin) .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } 
 .acts { display: flex; gap: 10px; justify-content: flex-end; font-size: 13px; font-weight: 400; margin-top: 2px; }
 .acts .link { padding: 0; font-size: 13px; }
 .acts a { color: var(--accent); text-decoration: none; }
-/* 削除は目立たせない（押したときだけ確認が出る） */
-.rows .acts .link.danger { color: var(--faint); }
-.rows .acts .link.danger:hover { color: var(--danger); }
+.rows .acts .link { padding: 6px 0 6px 12px; margin: -4px 0; } /* 指で押しやすいように、見た目より広く取る */
 .empty { text-align: center; color: var(--muted); padding: 24px; }
 .group {
   display: flex; justify-content: space-between; padding: 8px 10px; margin-top: 10px;
@@ -300,8 +299,8 @@ body:not(.is-admin) .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } 
 }
 .exp > .thumb, .exp > .thumb-none { grid-area: thumb; }
 .exp .item__title { grid-area: title; }
-.exp .item__meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; }
-.exp .item__meta > span + span::before { content: "・"; color: var(--faint); }
+.exp .item__meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; }
+.exp .item__meta > span { white-space: nowrap; }
 .exp .item__side { grid-area: amount; font-size: 16px; font-variant-numeric: tabular-nums; }
 .exp .acts { grid-area: acts; margin: 0; }
 .list__head { display: none; }
@@ -340,11 +339,30 @@ body:not(.is-admin) .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } 
 .kpi--btn:hover { border-color: var(--accent); }
 .kpi--btn.is-on { border-color: var(--accent); background: var(--accent-weak); }
 
-/* ---------- 定期経費（アカウント画面） ---------- */
-.cardHead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.kpi--warn.is-on { border-color: var(--warn); background: var(--warn-weak); }
+
+/* ---------- 申請の修正 ---------- */
+.dlg {
+  width: min(520px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; overflow: auto;
+  border: 0; border-radius: var(--radius); color: var(--text); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+.dlg::backdrop { background: rgba(17, 24, 39, 0.5); }
+.dlg__form { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+.dlg input:not([type="checkbox"]), .dlg select, .subForm .grid2 input, .subForm select { width: 100%; }
+.dlg__form .note:empty, .dlg__form .err:empty { display: none; }
+.dlg__form .btn--ghost { color: var(--accent); font-size: 14px; }
+.dlg__foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.dlg__foot .btn { min-width: 140px; }
+
+/* ---------- 登録欄（アカウント画面。押したときだけ開く） ---------- */
+.cardHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cardHead h2 { margin-bottom: 0; }
-.recForm { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
-.recForm h3 { margin: 0; font-size: 15px; }
+#recTotal { display: inline-block; }
+.subForm {
+  display: flex; flex-direction: column; gap: 12px; padding: 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: #fafbfc;
+}
+.subForm h3 { margin: 0; font-size: 15px; }
 
 /* ---------- アカウント ---------- */
 .issued { border-color: var(--accent); }
@@ -393,12 +411,15 @@ fieldset.checks legend { font-size: 13px; color: var(--muted); margin-bottom: 6p
 
 /* ---------- スマホ ---------- */
 @media (max-width: 719px) {
+  input, select { font-size: 16px; } /* 16px未満だと、iPhone が入力のたびに画面を拡大する */
   .grid2 { grid-template-columns: 1fr; }
+  .dlg .grid2, .subForm .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toast { bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 76px); }
   .lb__nav { width: 36px; height: 56px; }
+  .badge--warn { padding: 5px 12px; font-size: 12px; } /* 指で押せる大きさに */
   .toolbar__row { align-items: stretch; }
   .monthNav { width: 100%; }
-  .monthNav input { flex: 1; width: auto; }
+  .monthNav input { flex: 1; width: auto; padding: 10px 8px; }
   .toolbar__right { width: 100%; justify-content: space-between; }
 }
 
@@ -419,7 +440,6 @@ fieldset.checks legend { font-size: 13px; color: var(--muted); margin-bottom: 6p
   body.is-admin .rows { --col-person: minmax(0, 1fr); }
   .rows .exp > .thumb, .rows .exp > .thumb-none { width: 44px; height: 44px; grid-column: 1; grid-row: 1; }
   .rows .exp .item__meta { display: contents; }
-  .rows .exp .item__meta > span + span::before { content: none; }
   .rows .exp .item__meta > span { grid-row: 1; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rows .exp .m-date { grid-column: 2; color: var(--muted); font-variant-numeric: tabular-nums; }
   .rows .exp .item__title { grid-column: 3; grid-row: 1; }
