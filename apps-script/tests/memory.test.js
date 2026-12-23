@@ -570,18 +570,30 @@ let bossPassword = "adminpass";
   usersSheet.appendRow(["boss", "管理者", g.hashPassword_("adminpass", salt0), salt0, "admin", true, "", "本部"]);
   const adminToken = g.actionLogin_({ username: "boss", password: "adminpass" }).token;
 
-  // コードの形: 8桁・紛らわしい文字なし
-  for (let i = 0; i < 50; i++) {
-    assert.ok(/^[2-9A-HJ-NP-Z]{8}$/.test(g.generateAccessCode_()), "コードの文字種と桁数");
+  // コードの形: 数字だけの8桁。どの数字も出る（偏りで抜ける数字がない）
+  const digitsSeen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const c = g.generateAccessCode_();
+    assert.ok(/^[0-9]{8}$/.test(c), "コードは数字8桁: " + c);
+    for (const ch of c) digitsSeen.add(ch);
   }
+  assert.strictEqual(digitsSeen.size, 10, "0〜9がすべて出る");
   assert.strictEqual(g.normalizeAccessCode_(" abcd-efgh "), "ABCDEFGH", "小文字・ハイフン・空白を吸収");
+
+  // 以前の英数字のコードも、再発行するまでそのままログインできる
+  {
+    const oldSalt = "old-salt";
+    usersSheet.appendRow(["uold01", "旧コードの人", g.hashPassword_("ABCDEFGH", oldSalt), oldSalt, "user", true, "", "人材"]);
+    assert.strictEqual(g.actionLoginCode_({ code: "abcd-efgh" }).user.username, "uold01", "旧形式のコードも通る");
+    usersSheet.rows.pop();
+  }
 
   // 一般ユーザーは発行できない
   const issued = g.actionIssueAccessCode_({ token: adminToken, user: { displayName: "山田", department: "人材" } });
-  assert.ok(/^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(issued.code), "表示用は ABCD-EFGH: " + issued.code);
+  assert.ok(/^[0-9]{4}-[0-9]{4}$/.test(issued.code), "表示用は 1234-5678: " + issued.code);
   const row = usersSheet.rows[usersSheet.rows.length - 1];
   assert.strictEqual(row[0], issued.username, "ユーザーIDは自動で振られる");
-  assert.ok(/^u[2-9a-hj-np-z]{6}$/.test(row[0]), "ユーザーIDの形: " + row[0]);
+  assert.ok(/^u[0-9]{6}$/.test(row[0]), "ユーザーIDの形: " + row[0]);
   assert.strictEqual(row[1], "山田");
   assert.strictEqual(row[4], "user");
   assert.strictEqual(row[7], "人材");

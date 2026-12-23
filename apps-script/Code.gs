@@ -794,10 +794,13 @@ function actionUpsertUser_(body) {
  * - コードはパスワードと同じ列（パスワードハッシュ・ソルト）にハッシュで保存する。
  *   シートを見てもコードは分からないので、忘れたら再発行する。
  *   通常版の「IDとパスワード」でログインするときは、コードがパスワードとして通る。
- * - 紛らわしい文字（0/O・1/I）を除いた32文字から8桁。約40ビットで、
- *   総当たりは1回あたり数秒かかる Apps Script では現実的でない。
+ * - 数字だけの8桁（1億通り）。スマホの数字キーで打てるようにした。
+ *   失敗のたびに1秒待たせるうえ、Apps Script の1日の実行時間の枠では
+ *   1日に数万回しか試せないので、総当たりは現実的でない。
+ * - 以前の英数字のコード（紛らわしい文字を除いた32文字）も、再発行するまでそのまま使える
+ *   （normalizeAccessCode_ が英字も残す）。
  */
-const ACCESS_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const ACCESS_CODE_ALPHABET = "0123456789";
 const ACCESS_CODE_LENGTH = 8;
 
 /** 入力のゆれ（小文字・ハイフン・空白）を吸収する */
@@ -809,16 +812,21 @@ function normalizeAccessCode_(code) {
 
 /** 新しいコードを作る。乱数は Utilities.getUuid（暗号論的乱数）から取る */
 function generateAccessCode_() {
-  const hex = Utilities.getUuid().replace(/[^0-9a-f]/gi, "");
+  let hex = Utilities.getUuid().replace(/[^0-9a-f]/gi, "");
   let out = "";
+  const n = ACCESS_CODE_ALPHABET.length;
+  const limit = 256 - (256 % n); // これ以上のバイトは捨てる（余りの偏りを出さない）
   for (let i = 0; out.length < ACCESS_CODE_LENGTH; i += 2) {
-    // 256 は 32 で割り切れるので、1バイトを32で割った余りに偏りは出ない
-    out += ACCESS_CODE_ALPHABET[parseInt(hex.substr(i, 2), 16) % ACCESS_CODE_ALPHABET.length];
+    if (i + 2 > hex.length) {
+      hex += Utilities.getUuid().replace(/[^0-9a-f]/gi, "");
+    }
+    const b = parseInt(hex.substr(i, 2), 16);
+    if (b < limit) out += ACCESS_CODE_ALPHABET[b % n];
   }
   return out;
 }
 
-/** 表示用（ABCD-EFGH） */
+/** 表示用（1234-5678） */
 function formatAccessCode_(code) {
   return code.slice(0, 4) + "-" + code.slice(4);
 }
