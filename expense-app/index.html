@@ -4,6 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>経費申請</title>
+    <meta name="theme-color" content="#ffffff" />
+    <!-- ホーム画面に置いたときのアイコン。manifest は付けないこと（iPhone で単独のアプリ扱いになり、
+         Safari で覚えた接続先と利用コードが引き継がれず、入れ直しになる） -->
+    <link rel="icon" type="image/png" href="icon-192.png" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
@@ -159,6 +164,7 @@
                   <option value="amount">金額</option>
                 </select>
               </label>
+              <button type="button" class="pill" id="csvBtn" title="いま表示している申請をCSVに書き出す" hidden>CSV</button>
               <button type="button" class="icon-btn" id="reloadBtn" aria-label="最新にする" title="最新にする">↻</button>
             </div>
           </div>
@@ -204,22 +210,6 @@
 
       <!-- アカウント（管理者のみ） -->
       <section data-panel="accounts" hidden>
-        <form class="card" id="addUserForm">
-          <h2>利用者を追加</h2>
-          <label>名前<input id="uName" maxlength="40" required /></label>
-          <fieldset class="checks">
-            <legend>事業部（複数選べます）</legend>
-            <div id="uDepts"></div>
-          </fieldset>
-          <label>権限
-            <select id="uRole">
-              <option value="user">一般（自分の申請だけ見られる）</option>
-              <option value="admin">管理者（全員分を見られる・利用者を管理できる）</option>
-            </select>
-          </label>
-          <button class="btn" type="submit">追加して利用コードを発行</button>
-        </form>
-
         <!-- 発行したコード。保存はハッシュだけなので、ここを閉じると二度と表示できない -->
         <div class="card issued" id="issued" hidden>
           <h2 id="issuedTitle"></h2>
@@ -232,18 +222,38 @@
         </div>
 
         <div class="card">
-          <h2>利用者一覧</h2>
+          <div class="cardHead">
+            <h2>利用者</h2>
+            <button type="button" class="pill" id="addUserBtn">＋ 追加</button>
+          </div>
+          <form class="subForm" id="addUserForm" hidden>
+            <label>名前<input id="uName" maxlength="40" required /></label>
+            <fieldset class="checks">
+              <legend>事業部（複数選べます）</legend>
+              <div id="uDepts"></div>
+            </fieldset>
+            <label>権限
+              <select id="uRole">
+                <option value="user">一般（自分の申請だけ見られる）</option>
+                <option value="admin">管理者（全員分を見られる・利用者を管理できる）</option>
+              </select>
+            </label>
+            <div class="row">
+              <button class="btn" type="submit">追加して利用コードを発行</button>
+              <button type="button" class="link" id="addUserCancel">やめる</button>
+            </div>
+          </form>
           <ul class="list" id="userRows"></ul>
         </div>
 
         <!-- 定期経費（サブスクなど会社が払うもの）。毎月の支払日を過ぎたら、会社払いとして自動で計上する -->
         <div class="card">
           <div class="cardHead">
-            <h2>定期経費（サブスクなど会社払い）</h2>
-            <span class="note" id="recTotal"></span>
+            <h2>定期経費</h2>
+            <button type="button" class="pill" id="recAddBtn">＋ 登録</button>
           </div>
-          <ul class="list" id="recRows"></ul>
-          <form class="recForm" id="recForm">
+          <p class="note">サブスクなど、会社が毎月払うもの　<b id="recTotal"></b></p>
+          <form class="subForm" id="recForm" hidden>
             <h3 id="recFormTitle">定期経費を登録</h3>
             <label>サービス名<input id="rName" maxlength="60" placeholder="例: Slack" required /></label>
             <div class="grid2">
@@ -269,13 +279,14 @@
               <label>終了月（解約したら）<input id="rEnd" type="month" /></label>
             </div>
             <p class="note">支払日を過ぎると、その月の分を会社払いとして自動で計上します（一覧で「会社払い・定期」と出ます）。
-              全社で使うものは事業部「本部」に付けてください（無ければ下の「事業部」で追加）。
+              全社で使うものは事業部「本部」に付けてください（無ければ「事業部」で追加）。
               ドル払いは目安の円で計上して「金額未確定」になるので、明細が来たら一覧で金額を直してください。</p>
             <div class="row">
               <button class="btn" type="submit" id="recSubmit">登録</button>
-              <button type="button" class="link" id="recCancel" hidden>編集をやめる</button>
+              <button type="button" class="link" id="recCancel">やめる</button>
             </div>
           </form>
+          <ul class="list" id="recRows"></ul>
         </div>
 
         <!-- 事業部マスタ。申請と利用者の事業部はここから選ぶ -->
@@ -291,6 +302,44 @@
       </section>
     </main>
 
+    <!-- 申請の修正・削除（本人と管理者） -->
+    <dialog class="dlg" id="editDlg" aria-labelledby="eTitle">
+      <form class="dlg__form" id="editForm">
+        <div class="cardHead">
+          <h2 id="eTitle">申請を直す</h2>
+          <button type="button" class="link link--muted" id="eClose">閉じる</button>
+        </div>
+        <p class="note" id="eWho"></p>
+        <label>金額（円）<input id="eAmount" type="number" min="1" step="1" inputmode="numeric" required /></label>
+        <label class="check" id="eFixField" hidden>
+          <input type="checkbox" id="eFix" />
+          <span>この金額で確定する<small>（カードの明細の円の金額を入れてください）</small></span>
+        </label>
+        <div class="grid2">
+          <label>日付<input id="eDate" type="date" required /></label>
+          <label>支払先<input id="eVendor" maxlength="60" /></label>
+        </div>
+        <div class="grid2">
+          <label>費目<select id="eCategory"></select></label>
+          <label>事業部<select id="eDept"></select></label>
+        </div>
+        <label id="ePayField" hidden>支払区分<select id="ePayment"></select></label>
+        <label>摘要（任意）<input id="eDesc" maxlength="60" /></label>
+        <div id="eFileField">
+          <label class="btn btn--ghost">
+            <input id="ePhoto" class="file" type="file" accept="image/*" />
+            <span id="eFileLabel"></span>
+          </label>
+          <p class="note" id="eFileMsg"></p>
+        </div>
+        <p class="err" id="eErr" role="alert"></p>
+        <div class="dlg__foot">
+          <button type="button" class="link danger" id="eDelete">この申請を削除</button>
+          <button class="btn" type="submit" id="eSave">保存</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- 領収書の拡大表示。一覧の小さな画像をタップすると開く（← → で前後の領収書へ） -->
     <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="領収書">
       <button type="button" class="lb__close" id="lbClose" aria-label="閉じる">✕</button>
@@ -305,7 +354,7 @@
       <button type="button" class="lb__nav lb__next" id="lbNext" aria-label="次の領収書">›</button>
     </div>
 
-    <div class="toast" id="toast" hidden></div>
+    <div class="toast" id="toast" role="status" hidden></div>
     <script src="app.js"></script>
   </body>
 </html>

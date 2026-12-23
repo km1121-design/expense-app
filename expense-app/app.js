@@ -34,7 +34,7 @@ const state = {
   loginMode: "code", // "code" = 利用コード / "password" = IDとパスワード（管理者用）/ "setup" = 最初の管理者の作成
   users: [], // アカウント画面の利用者一覧（管理者のみ）
   editing: "", // 事業部を編集中の利用者（username）
-  filters: { depts: new Set(), people: new Set(), cats: new Set(), pays: new Set() }, // 絞り込み（事業部名・申請者ID・費目・支払区分。空 = 絞らない）
+  filters: { depts: new Set(), people: new Set(), cats: new Set(), pays: new Set(), marks: new Set() }, // 絞り込み（事業部名・申請者ID・費目・支払区分・要確認の印。空 = 絞らない）
   recurring: null, // 定期経費（管理者のみ。アカウント画面を開いたときに読む）
   recurringEdit: "", // 編集中の定期経費の登録ID
   reading: false, // AIが読み取り中（申請ボタンを止める）
@@ -45,6 +45,7 @@ const state = {
   dates: new Set(), // 選んだ日付（yyyy-MM-dd）
   calMonth: "", // カレンダーに出している月（yyyy-MM）
   sending: false, // 申請を送信中
+  pending: null, // 送信中（または失敗した）申請のID。同じ内容の送り直しでは同じIDを使う
   narrowSig: "", // 絞り込みの選択肢を作り直す必要があるかの判定用
 };
 
@@ -331,7 +332,7 @@ function fillDepartments() {
   $("#payField").hidden = !isAdmin();
 }
 
-/** 事業部のチェックボックス群。/** 事業部のチェックボックス群。マスタから消えた事業部も、付いていれば外せるように出す */
+/** 事業部のチェックボックス群。マスタから消えた事業部も、付いていれば外せるように出す */
 function deptChecks(name, selected) {
   const all = [...state.departments, ...selected.filter((d) => !state.departments.includes(d))];
   return (
@@ -622,6 +623,7 @@ function updateSubmit() {
 
 function resetForm() {
   state.analyzing++;
+  state.pending = null;
   state.image = null;
   state.reading = false;
   $("#applyForm").reset();
@@ -805,15 +807,36 @@ async function saveTemplateFrom(record) {
   }
 }
 
+/**
+ * 申請のID。電波が悪くて「失敗」と出ても、サーバーには保存されていることがある。同じ内容を
+ * 送り直すときは同じIDにして、サーバーが二重に計上しないようにする（内容を変えたら別の申請）。
+ */
+function submissionIds(content, n) {
+  const sig = JSON.stringify([content, state.analyzing]); // 写真を選び直すと analyzing が変わる
+  if (!state.pending || state.pending.sig !== sig) {
+    const base = "e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    state.pending = {
+      sig,
+      createdAt: new Date().toISOString(),
+      ids: Array.from({ length: n }, (_, i) => (n > 1 ? `${base}-${i + 1}` : base)),
+    };
+  }
+  return state.pending;
+}
+
+function rememberDept(dept) {
+  try {
+    localStorage.setItem(lastDeptKey(), dept); // 次回の事業部の初期値
+  } catch {
+    /* 保存できなくても申請はできている */
+  }
+}
+
 /** まとめて申請（1日1件）。古いバックエンドなら1件ずつ送る */
 async function submitMany(base, wantTpl) {
   const dates = [...state.dates].sort();
-  const records = dates.map((d, i) => ({
-    ...base,
-    id: "e" + Date.now().toString(36) + i.toString(36) + Math.random().toString(36).slice(2, 5),
-    createdAt: new Date().toISOString(),
-    date: d,
-  }));
+  const { ids, createdAt } = submissionIds([base, dates], dates.length);
+  const records = dates.map((d, i) => ({ ...base, id: ids[i], createdAt, date: d }));
   state.sending = true;
   updateSubmit();
   try {
@@ -825,6 +848,7 @@ async function submitMany(base, wantTpl) {
       saved = [];
       for (const r of records) saved.push((await api({ action: "create", record: r })).record || r);
     }
+    rememberDept(base.department);
     saved.forEach((r) => addToMonths(normalize(r)));
     persistMonths();
     const tplOk = wantTpl && (await saveTemplateFrom(base));
@@ -835,7 +859,7 @@ async function submitMany(base, wantTpl) {
     toast(`✓ ${saved.length}日分を申請しました（${yen(base.amount * saved.length)}）${tplOk ? "。よく使う申請に登録しました" : ""}`);
   } catch (err) {
     if (err instanceof AuthError) return showLogin("ログインの有効期限が切れました。もう一度ログインして申請してください");
-    toast("申請できませんでした: " + err.message);
+    toast("申請できませんでした。内容は残っているので、もう一度押してください: " + err.message);
   } finally {
     state.sending = false;
     updateSubmit();
@@ -865,9 +889,7 @@ async function onSubmit(e) {
       wantTpl
     );
   }
-  const record = {
-    id: "e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    createdAt: new Date().toISOString(),
+  const content = {
     date: $("#fDate").value,
     amount: Math.round(Number($("#fAmount").value) || 0),
     category: $("#fCategory").value,
@@ -876,6 +898,8 @@ async function onSubmit(e) {
     description: $("#fDesc").value.trim(),
     payment: $("#fPayment").value || PAY_ADVANCE,
   };
+  const { ids, createdAt } = submissionIds(content, 1);
+  const record = { id: ids[0], createdAt, ...content };
   if (state.image) {
     record.imageBase64 = state.image.base64;
     record.imageMime = state.image.mime;
@@ -884,11 +908,7 @@ async function onSubmit(e) {
   updateSubmit();
   try {
     const data = await api({ action: "create", record });
-    try {
-      localStorage.setItem(lastDeptKey(), record.department); // 次回の事業部の初期値
-    } catch {
-      /* 保存できなくても申請はできている */
-    }
+    rememberDept(record.department);
     // 保存済みのレコードが返るので、一覧を取り直さずにそのまま加える
     addToMonths(normalize(data.record || record));
     persistMonths();
@@ -900,7 +920,7 @@ async function onSubmit(e) {
     toast(`✓ 申請しました（${yen(record.amount)}）${tplOk ? "。よく使う申請に登録しました" : ""}`);
   } catch (err) {
     if (err instanceof AuthError) return showLogin("ログインの有効期限が切れました。もう一度ログインして申請してください");
-    toast("申請できませんでした: " + err.message);
+    toast("申請できませんでした。内容は残っているので、もう一度押してください: " + err.message);
   } finally {
     state.sending = false;
     updateSubmit();
@@ -915,7 +935,7 @@ function renderMine() {
   if (!recs || !me) return (box.hidden = true);
   const mine = recs.filter((r) => r.applicantId === me && !isRejected(r));
   box.innerHTML =
-    `<span>今月のあなたの申請　<b>${mine.length}件　${yen(mine.reduce((s, r) => s + r.amount, 0))}</b></span>` +
+    `<span>今月のあなたの申請 <b>${mine.length}件　${yen(mine.reduce((s, r) => s + r.amount, 0))}</b></span>` +
     "<span>一覧で見る ›</span>";
   box.hidden = false;
 }
@@ -939,10 +959,15 @@ function sortRecords(list, key) {
   );
 }
 
+/** 領収書が要るのに付いていない申請（定期経費は自動計上で、もともと画像が無いので数えない） */
+const lacksReceipt = (r) => !r.recurringId && !fileIdOf(r) && !r.imageUrl;
+const MARKS = { nofile: lacksReceipt, estimated: (r) => r.estimated };
+
 /** 絞り込みに合うか。except に挙げた条件は見ない（集計の各内訳は、自分以外の条件で絞る） */
 function passes(r, except) {
-  const { depts, people, cats, pays } = state.filters;
+  const { depts, people, cats, pays, marks } = state.filters;
   return (
+    (except === "mark" || [...marks].every((m) => MARKS[m](r))) &&
     (except === "pay" || !isAdmin() || !pays.size || pays.has(r.payment)) &&
     (except === "dept" || !depts.size || depts.has(r.department)) &&
     (except === "person" || !isAdmin() || !people.size || people.has(r.applicantId)) &&
@@ -967,11 +992,12 @@ function render() {
     return;
   }
   renderNarrow(recs);
-  const { depts, people, cats, pays } = state.filters;
-  const narrowed = depts.size > 0 || cats.size > 0 || (isAdmin() && (people.size > 0 || pays.size > 0));
+  const { depts, people, cats, pays, marks } = state.filters;
+  const narrowed = depts.size > 0 || cats.size > 0 || marks.size > 0 || (isAdmin() && (people.size > 0 || pays.size > 0));
   const list = sortRecords(recs.filter((r) => passes(r)), key);
   renderSummary(recs, list);
   $("#totalClear").hidden = !narrowed;
+  $("#csvBtn").hidden = !isAdmin();
   state.shown = list; // 領収書の拡大表示が、いま並んでいる順に前後へ移るために持つ
   const sum = (rs) => rs.reduce((s, r) => s + (isRejected(r) ? 0 : r.amount), 0);
   $("#total").textContent = `${month ? month.replace("-", "年") + "月" : "全期間"}　${
@@ -998,7 +1024,7 @@ function render() {
           `<span>${yen(sum(group))}</span></li>`
       );
     }
-    const canDelete = isAdmin() || r.applicantId === me;
+    const canEdit = isAdmin() || r.applicantId === me;
     const fid = fileIdOf(r);
     // 日付・申請者・事業部・費目は、スマホでは1行に並べ、PCでは表の列になる（CSSで切り替え）。
     // 申請者は管理者にだけ出す（一般ユーザーは自分の分しか見ないため）
@@ -1013,7 +1039,7 @@ function render() {
       isAdmin() && r.payment === PAY_COMPANY && `<span class="badge">${r.recurringId ? "会社払い・定期" : "会社払い"}</span>`,
       isAdmin() &&
         r.estimated &&
-        `<button type="button" class="badge badge--warn" data-fix="${esc(r.id)}" title="カードの明細の金額に直す">金額未確定・直す</button>`,
+        `<button type="button" class="badge badge--warn" data-edit="${esc(r.id)}" title="カードの明細の金額に直す">金額未確定・直す</button>`,
     ].filter(Boolean);
     const flags = badges.length ? `<span class="m-flag">${badges.join("")}</span>` : "";
     html.push(
@@ -1028,7 +1054,7 @@ function render() {
         `${r.description ? `<small>${esc(r.description)}</small>` : ""}</div>` +
         `<div class="item__meta">${meta}${flags}</div>` +
         `<div class="item__side">${yen(r.amount)}</div>` +
-        `<div class="acts">${canDelete ? `<button type="button" class="link danger" data-del="${esc(r.id)}">削除</button>` : ""}</div>` +
+        `<div class="acts">${canEdit ? `<button type="button" class="link" data-edit="${esc(r.id)}" aria-label="${esc(r.vendor || r.category)} ${yen(r.amount)} を編集">編集</button>` : ""}</div>` +
         `</li>`
     );
   });
@@ -1045,8 +1071,6 @@ function renderSummary(recs, list) {
   const box = $("#summary");
   const live = (rs) => rs.filter((r) => !isRejected(r));
   const total = live(list).reduce((s, r) => s + r.amount, 0);
-  const people = new Set(live(list).map((r) => r.applicantId).filter(Boolean)).size; // 定期経費（申請者IDなし）は人に数えない
-  const noReceipt = live(list).filter((r) => !fileIdOf(r) && !r.imageUrl).length;
   const kpi = (label, value, cls) =>
     `<div class="kpi${cls ? " " + cls : ""}"><span class="kpi__label">${label}</span><span class="kpi__value">${value}</span></div>`;
   const facet = (title, kind, keyOf, labelOf) => {
@@ -1083,19 +1107,26 @@ function renderSummary(recs, list) {
     const rs = live(recs.filter((r) => r.payment === pay && passes(r, "pay")));
     const on = state.filters.pays.has(pay);
     return (
-      `<button type="button" class="kpi kpi--btn${on ? " is-on" : ""}" data-facet="pay" data-v="${pay}" title="${pay}だけを表示">` +
+      `<button type="button" class="kpi kpi--btn${on ? " is-on" : ""}" data-facet="pay" data-v="${pay}" aria-pressed="${on}" title="${pay}だけを表示">` +
       `<span class="kpi__label">${label}</span><span class="kpi__value">${yen(rs.reduce((s, r) => s + r.amount, 0))}</span></button>`
     );
   };
-  const pending = isAdmin() ? live(list).filter((r) => r.estimated).length : 0;
+  // 要確認の印。押すと、その申請だけを表示する。0件なら出さない
+  const markKpi = (label, mark) => {
+    const n = live(recs.filter((r) => MARKS[mark](r) && passes(r, "mark"))).length;
+    const on = state.filters.marks.has(mark);
+    if (!n && !on) return "";
+    return (
+      `<button type="button" class="kpi kpi--btn kpi--warn${on ? " is-on" : ""}" data-facet="mark" data-v="${mark}" aria-pressed="${on}" title="${label}だけを表示">` +
+      `<span class="kpi__label">${label}</span><span class="kpi__value">${n}件</span></button>`
+    );
+  };
   const kpis =
     '<div class="kpis">' +
-    kpi("合計", yen(total), "kpi--main") +
-    kpi("件数", `${live(list).length}件`) +
+    kpi(`合計（${live(list).length}件）`, yen(total), "kpi--main") +
     (isAdmin() ? payKpi("立替（精算する額）", PAY_ADVANCE) + payKpi("会社払い", PAY_COMPANY) : "") +
-    (isAdmin() ? kpi("申請した人", `${people}人`) : "") +
-    kpi("領収書なし", `${noReceipt}件`, noReceipt ? "kpi--warn" : "") +
-    (pending ? kpi("金額未確定", `${pending}件`, "kpi--warn") : "") +
+    markKpi("領収書なし", "nofile") +
+    (isAdmin() ? markKpi("金額未確定", "estimated") : "") +
     "</div>";
   const facets =
     (isAdmin() ? facet("事業部別", "dept", (r) => r.department, (r) => r.department || "（未設定）") : "") +
@@ -1113,7 +1144,7 @@ function renderSummary(recs, list) {
 function onSummaryClick(e) {
   const bar = e.target.closest("[data-facet]");
   if (!bar) return;
-  const set = state.filters[{ dept: "depts", person: "people", cat: "cats", pay: "pays" }[bar.dataset.facet]];
+  const set = state.filters[{ dept: "depts", person: "people", cat: "cats", pay: "pays", mark: "marks" }[bar.dataset.facet]];
   const v = bar.dataset.v;
   if (set.has(v)) set.delete(v);
   else set.add(v);
@@ -1190,7 +1221,7 @@ function onNarrowChange() {
 }
 
 function clearNarrow() {
-  state.filters = { depts: new Set(), people: new Set(), cats: new Set(), pays: new Set() };
+  state.filters = { depts: new Set(), people: new Set(), cats: new Set(), pays: new Set(), marks: new Set() };
   state.narrowSig = ""; // 選択肢を作り直して、チェックを外す
   render();
 }
@@ -1198,50 +1229,164 @@ function clearNarrow() {
 async function onRowsClick(e) {
   const view = e.target.closest && e.target.closest("[data-view]");
   if (view) return openLightbox(view.dataset.view, view);
-  const fix = e.target.closest && e.target.closest("[data-fix]");
-  if (fix) return fixAmount(fix.dataset.fix, fix);
-  const id = e.target.dataset && e.target.dataset.del;
-  if (!id) return;
+  const edit = e.target.closest && e.target.closest("[data-edit]");
+  if (edit) openEdit(edit.dataset.edit);
+}
+
+/* ---------- 申請の修正・削除（本人と管理者） ---------- */
+const ed = { rec: null, image: null, gen: 0 };
+
+function openEdit(id) {
   const r = (state.months[monthKey()] || []).find((x) => x.id === id);
-  if (!r || !confirm(`${r.date} ${r.vendor || r.category} ${yen(r.amount)} を削除しますか？`)) return;
-  e.target.disabled = true;
+  if (!r) return;
+  ed.rec = r;
+  ed.image = null;
+  ed.gen++;
+  // 選択肢に無い値（消した事業部・以前の費目）が付いていても、そのまま残せるように足す
+  const fill = (sel, list, cur, labelOf) => {
+    const values = list.includes(cur) ? list : [cur, ...list];
+    $(sel).innerHTML = values.map((v) => `<option value="${esc(v)}">${esc(labelOf ? labelOf(v) : v)}</option>`).join("");
+    $(sel).value = cur;
+  };
+  const mine = splitDepts(state.session.user.department);
+  fill("#eCategory", CATEGORIES, r.category, (v) => v || "（なし）");
+  fill("#eDept", isAdmin() || !mine.length ? state.departments : mine, r.department, (v) => v || "（未設定）");
+  fill("#ePayment", [PAY_ADVANCE, PAY_COMPANY], r.payment);
+  $("#ePayField").hidden = !isAdmin();
+  $("#eAmount").value = r.amount || "";
+  $("#eDate").value = r.date;
+  $("#eVendor").value = r.vendor;
+  $("#eDesc").value = r.description;
+  $("#eWho").textContent = isAdmin() ? `申請者: ${r.applicant || "（不明）"}` : "";
+  // 目安の金額で計上したもの（ドル払い）。明細の金額を入れて保存すると確定する
+  $("#eFixField").hidden = !(isAdmin() && r.estimated);
+  $("#eFix").checked = true;
+  $("#eFileLabel").textContent = fileIdOf(r) ? "領収書の写真を差し替える" : "領収書の写真を付ける";
+  $("#eFileField").hidden = !!r.recurringId;
+  $("#eFileMsg").textContent = "";
+  $("#eErr").textContent = "";
+  setEditBusy(false);
+  $("#editDlg").showModal();
+}
+
+function setEditBusy(busy, text) {
+  ed.busy = busy;
+  $("#eSave").disabled = $("#eDelete").disabled = busy;
+  $("#eSave").textContent = text || "保存";
+}
+
+async function onEditPhoto(e) {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const gen = ++ed.gen;
+  $("#eFileMsg").textContent = "画像を準備しています…";
+  setEditBusy(true);
+  const dataUrl = await shrink(file);
+  if (gen !== ed.gen) return; // 閉じた・別の写真を選んだ
+  setEditBusy(false);
+  ed.image = dataUrl ? { imageBase64: dataUrl.split(",")[1], imageMime: "image/jpeg" } : null;
+  $("#eFileMsg").textContent = dataUrl ? "✓ 保存すると、この写真になります" : "画像を読み込めませんでした。別の写真にしてください";
+}
+
+/** 直した申請を、読み込み済みの月へ反映する（日付を変えると、載る月も変わる） */
+function replaceInMonths(id, rec) {
+  Object.keys(state.months).forEach((k) => (state.months[k] = state.months[k].filter((x) => x.id !== id)));
+  if (rec) addToMonths(rec);
+  persistMonths();
+  render();
+}
+
+function editError(err, what) {
+  if (err instanceof AuthError) {
+    $("#editDlg").close();
+    return showLogin("ログインの有効期限が切れました");
+  }
+  // 開いている間はトーストが後ろに隠れるので、編集欄の中に出す
+  $("#eErr").textContent = /unknown action/i.test(err.message)
+    ? "バックエンドの更新を待っています。少し時間をおいて試してください"
+    : `${what}できませんでした: ${err.message}`;
+}
+
+async function onEditSave(e) {
+  e.preventDefault();
+  if (ed.busy) return;
+  const r = ed.rec;
+  const fields = {
+    date: $("#eDate").value,
+    amount: Math.round(Number($("#eAmount").value) || 0),
+    category: $("#eCategory").value,
+    department: $("#eDept").value,
+    vendor: $("#eVendor").value.trim(),
+    description: $("#eDesc").value.trim(),
+    ...ed.image,
+  };
+  if (isAdmin()) {
+    fields.payment = $("#ePayment").value;
+    if (r.estimated && $("#eFix").checked) fields.estimated = false;
+  }
+  setEditBusy(true, "保存中…");
+  $("#eErr").textContent = "";
   try {
-    await api({ action: "delete", id });
-    Object.keys(state.months).forEach((k) => (state.months[k] = state.months[k].filter((x) => x.id !== id)));
-    persistMonths();
-    render();
-    toast("削除しました");
+    const data = await api({ action: "update", id: r.id, fields });
+    $("#editDlg").close();
+    replaceInMonths(r.id, normalize(data.record));
+    const moved = fields.date.slice(0, 7) !== r.month ? `（${fields.date.slice(0, 7).replace("-", "年")}月の一覧へ移りました）` : "";
+    toast("✓ 保存しました" + moved);
   } catch (err) {
-    e.target.disabled = false;
-    if (err instanceof AuthError) return showLogin("ログインの有効期限が切れました");
-    toast("削除できませんでした: " + err.message);
+    editError(err, "保存");
+  } finally {
+    setEditBusy(false);
   }
 }
 
-/** 金額を直す（管理者）。ドル払いの「未確定」を、カードの明細の円の金額で確定する */
-async function fixAmount(id, btn) {
-  const r = (state.months[monthKey()] || []).find((x) => x.id === id);
-  if (!r) return;
-  const input = prompt(
-    `${r.vendor}（${r.date}）\n${r.description ? r.description + "\n" : ""}カードの明細の金額（円）を入力してください`,
-    String(r.amount)
-  );
-  if (input == null) return;
-  const amount = Math.round(Number(String(input).replace(/[^\d.]/g, "")) || 0);
-  if (!(amount > 0)) return toast("金額を数字で入力してください");
-  btn.disabled = true;
+async function onEditDelete() {
+  const r = ed.rec;
+  if (ed.busy || !confirm(`${r.date} ${r.vendor || r.category} ${yen(r.amount)} を削除しますか？`)) return;
+  setEditBusy(true);
+  $("#eErr").textContent = "";
   try {
-    const data = await api({ action: "updateAmount", id, amount });
-    const rec = normalize(data.record || { ...r, amount, estimated: "" });
-    Object.keys(state.months).forEach((k) => (state.months[k] = state.months[k].map((x) => (x.id === id ? rec : x))));
-    persistMonths();
-    render();
-    toast(`✓ ${yen(amount)} で確定しました`);
+    await api({ action: "delete", id: r.id });
+    $("#editDlg").close();
+    replaceInMonths(r.id, null);
+    toast("削除しました");
   } catch (err) {
-    btn.disabled = false;
-    if (err instanceof AuthError) return showLogin("ログインの有効期限が切れました");
-    toast("直せませんでした: " + err.message);
+    editError(err, "削除");
+  } finally {
+    setEditBusy(false);
   }
+}
+
+/* ---------- CSV（管理者のみ。いま一覧に出ている分を書き出す） ---------- */
+function csvCell(v) {
+  if (typeof v === "number") return String(v);
+  let t = String(v == null ? "" : v);
+  // = + - @ で始まる文字は、表計算ソフトが数式として実行してしまうので ' を付けて文字にする
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+
+function csvText(list) {
+  const head = ["利用日", "申請者", "事業部", "費目", "支払先", "摘要", "金額", "支払区分", "金額未確定", "領収書URL", "申請ID"];
+  const rows = list.map((r) => [
+    r.date, r.applicant, r.department, r.category, r.vendor, r.description, r.amount, r.payment,
+    r.estimated ? "未確定" : "", r.imageUrl, r.id,
+  ]);
+  return "\uFEFF" + [head, ...rows].map((c) => c.map(csvCell).join(",")).join("\r\n") + "\r\n"; // 先頭のBOMはExcelの文字化け対策
+}
+
+function onCsv() {
+  const list = (state.months[monthKey()] && state.shown ? state.shown : []).filter((r) => !isRejected(r));
+  if (!list.length) return toast("書き出す申請がありません");
+  const url = URL.createObjectURL(new Blob([csvText(list)], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `経費_${$("#month").value || "全期間"}.csv`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast(`${list.length}件をCSVに書き出しました`);
 }
 
 /* ---------- 領収書の拡大表示 ---------- */
@@ -1301,6 +1446,12 @@ async function onReload() {
 }
 
 /* ---------- アカウント（管理者のみ） ---------- */
+/** 登録欄は、押したときだけ開く（一覧を先に見せる） */
+function toggleForm(form, btn, open) {
+  $(form).hidden = !open;
+  $(btn).hidden = open;
+}
+
 async function loadUsers() {
   renderDepartments();
   if (!state.users.length) $("#userRows").innerHTML = '<li class="empty">読み込み中…</li>';
@@ -1389,6 +1540,7 @@ async function onAddUser(e) {
     });
     $("#addUserForm").reset();
     renderDepartments();
+    toggleForm("#addUserForm", "#addUserBtn", false);
     showIssued(name, data.code);
     loadUsers();
   } catch (err) {
@@ -1459,7 +1611,7 @@ function renderDepartments() {
   const keep = checkedValues($("#uDepts"), "add");
   $("#uDepts").innerHTML = state.departments.length
     ? deptChecks("add", keep)
-    : '<p class="note">先に下の「事業部」で事業部を追加してください</p>';
+    : '<p class="note">先に「事業部」で事業部を追加してください</p>';
   $("#deptRows").innerHTML = state.departments.length
     ? state.departments
         .map((d) => `<li>${esc(d)}<button type="button" class="link danger" data-deldept="${esc(d)}" title="削除">✕</button></li>`)
@@ -1567,7 +1719,7 @@ function renderRecurring() {
           );
         })
         .join("")
-    : '<li class="empty">まだ登録がありません。下から登録すると、毎月の支払日に自動で計上します</li>';
+    : '<li class="empty">まだ登録がありません。「＋ 登録」から登録すると、毎月の支払日に自動で計上します</li>';
 }
 
 /** 登録欄（t があれば編集、無ければ新規） */
@@ -1591,7 +1743,7 @@ function fillRecurringForm(t) {
   $("#rOwner").value = t ? t.owner : "";
   $("#recFormTitle").textContent = t ? `「${t.name}」を編集` : "定期経費を登録";
   $("#recSubmit").textContent = t ? "保存" : "登録";
-  $("#recCancel").hidden = !t;
+  toggleForm("#recForm", "#recAddBtn", !!t);
   onCurrencyChange();
 }
 
@@ -1687,6 +1839,26 @@ $("#catChips").addEventListener("click", (e) => {
 });
 $("#recForm").addEventListener("submit", onRecSubmit);
 $("#recCancel").addEventListener("click", () => fillRecurringForm());
+$("#recAddBtn").addEventListener("click", () => {
+  fillRecurringForm();
+  toggleForm("#recForm", "#recAddBtn", true);
+  $("#rName").focus();
+});
+$("#addUserBtn").addEventListener("click", () => {
+  toggleForm("#addUserForm", "#addUserBtn", true);
+  $("#uName").focus();
+});
+$("#addUserCancel").addEventListener("click", () => {
+  $("#addUserForm").reset();
+  toggleForm("#addUserForm", "#addUserBtn", false);
+});
+$("#editForm").addEventListener("submit", onEditSave);
+$("#eDelete").addEventListener("click", onEditDelete);
+$("#ePhoto").addEventListener("change", onEditPhoto);
+$("#eClose").addEventListener("click", () => $("#editDlg").close());
+$("#editDlg").addEventListener("cancel", (e) => ed.busy && e.preventDefault()); // 保存中は Esc で閉じない
+$("#editDlg").addEventListener("close", () => ed.gen++);
+$("#csvBtn").addEventListener("click", onCsv);
 $("#rCurrency").addEventListener("change", onCurrencyChange);
 $("#recRows").addEventListener("click", onRecRowsClick);
 $("#payChips").addEventListener("click", (e) => {

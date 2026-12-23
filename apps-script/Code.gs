@@ -363,7 +363,11 @@ function getFolder_() {
 
 function getOrCreateSubfolder_(parent, name) {
   const it = parent.getFoldersByName(name);
-  return it.hasNext() ? it.next() : parent.createFolder(name);
+  while (it.hasNext()) {
+    const f = it.next();
+    if (!f.isTrashed()) return f; // ゴミ箱のフォルダに保存すると、30日後に領収書ごと消える
+  }
+  return parent.createFolder(name);
 }
 
 /** 事業部フォルダ（無ければ作成）。事業部が未設定の申請は「未設定」へ */
@@ -1058,6 +1062,7 @@ function statusPayload_() {
       accessCode: true, // 利用コードでのログイン
       templates: true, // よく使う申請・まとめて申請
       recurring: true, // 支払区分・定期経費・金額の確定
+      update: true, // 申請の修正
     },
   };
 }
@@ -1154,6 +1159,10 @@ function doPost(e) {
         const u = requireUser_(body.token, false);
         return json_(createExpense_(body.record, u));
       }
+      case "update": {
+        const u = requireUser_(body.token, false);
+        return json_(updateExpense_(body.id, body.fields, u));
+      }
       case "delete": {
         const u = requireUser_(body.token, false);
         return json_(deleteExpense_(body.id, u));
@@ -1189,9 +1198,59 @@ function doPost(e) {
 
 function createExpense_(record, user) {
   const sheet = getSheet_();
+  // 保存はできたのに応答が届かず、画面が同じ申請（同じID）を送り直してきたとき。
+  // もう1行足さずに、保存済みのものを返す
+  const saved = findOwnExpense_(sheet, record && record.id, user);
+  if (saved) return { ok: true, record: saved };
   const rec = buildExpense_(record, user, true);
-  sheet.appendRow(expenseRow_(rec));
-  return { ok: true, record: rec };
+  return withSheetLock_(function () {
+    // 画像の保存には数秒かかる。その間に同じ申請が先に保存されていたら、そちらを使う
+    const first = findOwnExpense_(sheet, rec.id, user);
+    if (first) {
+      trashReceiptImage_(rec.imageFileId);
+      return { ok: true, record: first };
+    }
+    sheet.appendRow(expenseRow_(rec));
+    return { ok: true, record: rec };
+  });
+}
+
+/**
+ * 行を探してから書く（消す）までの間に、ほかの人の申請・削除で行がずれないようにする。
+ * ロックが取れないほど混んでいても、申請を失わないように処理は続ける。
+ */
+function withSheetLock_(fn) {
+  const lock = LockService.getScriptLock();
+  const locked = lock.tryLock(10000);
+  try {
+    return fn();
+  } finally {
+    if (locked) {
+      SpreadsheetApp.flush(); // 書いた行が次の人から見えるようにしてから離す
+      lock.releaseLock();
+    }
+  }
+}
+
+/** 申請1件をシートの行から読む */
+function readExpenseRow_(sheet, row) {
+  const values = sheet.getRange(row, 1, 1, HEADERS.length).getValues()[0];
+  const rec = {};
+  HEADERS.forEach(function (h, j) {
+    rec[h] = normalizeValue_(h, values[j]);
+  });
+  rec.amount = Number(rec.amount) || 0;
+  return rec;
+}
+
+/** 同じIDの、本人の申請（無ければ null）。他人の申請とIDが重なるものは受け付けない */
+function findOwnExpense_(sheet, id, user) {
+  if (!id) return null;
+  const row = findRow_(sheet, id);
+  if (row < 0) return null;
+  const rec = readExpenseRow_(sheet, row);
+  if (!user.legacy && String(rec.applicantId) !== user.username) throw new Error("申請IDが重複しています");
+  return rec;
 }
 
 /** シートへ書く1行（列の位置は HEADERS の順。undefined は書かない） */
@@ -1221,8 +1280,92 @@ function createExpenses_(records, user) {
   });
   const sheet = getSheet_();
   const rows = recs.map(expenseRow_);
-  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HEADERS.length).setValues(rows);
-  return { ok: true, records: recs };
+  return withSheetLock_(function () {
+    // まとめて1回で書くので、1件目があれば全件が保存済み（送り直しで二重にしない）
+    if (!findOwnExpense_(sheet, recs[0].id, user)) {
+      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HEADERS.length).setValues(rows);
+    }
+    return { ok: true, records: recs };
+  });
+}
+
+/** 領収書の画像を 経費領収書/<事業部>/<yyyy-MM>/日付_申請者_採番 で保存する */
+function saveReceiptImage_(src, department, date, applicant) {
+  const folder = getReceiptMonthFolder_(department, date);
+  const fileName = buildReceiptFileName_(folder, date, applicant, src.imageMime);
+  const bytes = Utilities.base64Decode(src.imageBase64);
+  const file = folder.createFile(Utilities.newBlob(bytes, src.imageMime || "image/jpeg", fileName));
+  shareReceiptFile_(file);
+  const id = file.getId();
+  return { imageFileId: id, imageUrl: "https://drive.google.com/file/d/" + id + "/view" };
+}
+
+/** 領収書の画像をゴミ箱へ（失敗しても、申請の修正・削除は続ける） */
+function trashReceiptImage_(fileId) {
+  if (!fileId) return;
+  try {
+    DriveApp.getFileById(fileId).setTrashed(true);
+  } catch (err) {
+    // すでに消されている場合など
+  }
+}
+
+/**
+ * 申請を直す（本人と管理者）。送られてきた項目だけを書き換える。
+ * 申請者・申請日時・ID は変えない。支払区分と「金額未確定」を変えられるのは管理者だけ。
+ * 画像が付いていれば差し替える（前の画像はゴミ箱へ）。
+ */
+function updateExpense_(id, fields, user) {
+  const f = fields || {};
+  const sheet = getSheet_();
+  const row = findRow_(sheet, id);
+  if (row < 0) throw new Error("申請が見つかりません（削除された可能性があります）");
+  const rec = readExpenseRow_(sheet, row);
+  const admin = user.legacy || user.role === "admin";
+  if (!admin && String(rec.applicantId) !== user.username) throw new Error("forbidden");
+
+  if (f.date !== undefined) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(f.date))) throw new Error("日付が正しくありません");
+    rec.date = String(f.date);
+  }
+  if (f.amount !== undefined) {
+    const amount = Math.round(Number(f.amount) || 0);
+    if (!(amount > 0)) throw new Error("金額を入力してください");
+    rec.amount = amount;
+  }
+  if (f.category !== undefined) {
+    // 今は無い費目が付いた古い申請は、その費目のままなら直せる
+    if (RECEIPT_CATEGORIES.indexOf(String(f.category)) < 0 && String(f.category) !== String(rec.category)) {
+      throw new Error("費目を選んでください");
+    }
+    rec.category = String(f.category);
+  }
+  if (f.vendor !== undefined) rec.vendor = String(f.vendor).trim().slice(0, 60);
+  if (f.description !== undefined) rec.description = String(f.description).trim().slice(0, 60);
+  if (f.department !== undefined) rec.department = String(f.department).trim();
+  if (admin && f.payment !== undefined) {
+    rec.payment = f.payment === PAYMENT_COMPANY ? PAYMENT_COMPANY : PAYMENT_ADVANCE;
+  }
+  if (admin && f.estimated === false) rec.estimated = "";
+
+  const oldFileId = rec.imageFileId;
+  if (f.imageBase64) {
+    const image = saveReceiptImage_(f, rec.department, rec.date, rec.applicant);
+    rec.imageUrl = image.imageUrl;
+    rec.imageFileId = image.imageFileId;
+  }
+  const written = withSheetLock_(function () {
+    const now = findRow_(sheet, id); // 画像を保存している間に、行がずれていることがある
+    if (now < 0) return false;
+    sheet.getRange(now, 1, 1, HEADERS.length).setValues([expenseRow_(rec)]);
+    return true;
+  });
+  if (!written) {
+    if (f.imageBase64) trashReceiptImage_(rec.imageFileId);
+    throw new Error("申請が見つかりません（削除された可能性があります）");
+  }
+  if (f.imageBase64) trashReceiptImage_(oldFileId); // 新しい方を書き終えてから捨てる
+  return { ok: true, record: rec };
 }
 
 /** 申請1件を組み立てる（withImage が真なら、領収書の画像をドライブへ保存する） */
@@ -1240,28 +1383,10 @@ function buildExpense_(record, user, withImage) {
   // 利用者が複数の事業部に属している場合は先頭を既定にする（「人材,BAR」をそのまま入れない）
   if (!user.legacy && !department) department = splitDepartments_(user.department)[0] || "";
 
-  // 領収書画像: 経費領収書/<事業部>/<yyyy-MM>/日付_申請者_採番 で保存
-  let imageUrl = "";
-  let imageFileId = "";
-  if (withImage && record.imageBase64) {
-    const folder = getReceiptMonthFolder_(department, record.date);
-    const fileName = buildReceiptFileName_(
-      folder,
-      record.date,
-      applicant,
-      record.imageMime
-    );
-    const bytes = Utilities.base64Decode(record.imageBase64);
-    const blob = Utilities.newBlob(
-      bytes,
-      record.imageMime || "image/jpeg",
-      fileName
-    );
-    const file = folder.createFile(blob);
-    shareReceiptFile_(file);
-    imageFileId = file.getId();
-    imageUrl = "https://drive.google.com/file/d/" + imageFileId + "/view";
-  }
+  const image =
+    withImage && record.imageBase64
+      ? saveReceiptImage_(record, department, record.date, applicant)
+      : { imageUrl: "", imageFileId: "" };
   // 承認の手続きは無い。申請はそのまま計上される（状態は常に approved）。
   // 運賃照合の列は、過去の行と列の位置をそろえるために空のまま残している。
   const rec = {
@@ -1277,8 +1402,8 @@ function buildExpense_(record, user, withImage) {
     reviewedAt: new Date().toISOString(),
     reviewer: "自動承認",
     reviewComment: "",
-    imageUrl: imageUrl,
-    imageFileId: imageFileId,
+    imageUrl: image.imageUrl,
+    imageFileId: image.imageFileId,
     applicantId: applicantId,
     department: department,
     // スタッフの申請は常に立替（選ばせない）。会社払いを付けられるのは管理者だけ
@@ -1626,40 +1751,30 @@ function actionUpdateAmount_(body) {
   if (row < 0) throw new Error("申請が見つかりません");
   sheet.getRange(row, HEADERS.indexOf("amount") + 1).setValue(amount);
   sheet.getRange(row, HEADERS.indexOf("estimated") + 1).setValue("");
-  const values = sheet.getRange(row, 1, 1, HEADERS.length).getValues()[0];
-  const rec = {};
-  HEADERS.forEach(function (h, j) {
-    rec[h] = normalizeValue_(h, values[j]);
-  });
-  rec.amount = Number(rec.amount) || 0;
-  return { ok: true, record: rec };
+  return { ok: true, record: readExpenseRow_(sheet, row) };
 }
 
 function deleteExpense_(id, user) {
-  const sheet = getSheet_();
-  const row = findRow_(sheet, id);
-  if (row < 0) return { ok: false, error: "not found" };
-  // 一般ユーザーは「自分の申請」のみ取消可能（状態は問わない＝ミス時の自己取消）
-  if (!user.legacy && user.role !== "admin") {
-    const applicantId = String(
-      sheet.getRange(row, HEADERS.indexOf("applicantId") + 1).getValue()
-    );
-    if (applicantId !== user.username) {
-      throw new Error("forbidden");
+  return withSheetLock_(function () {
+    const sheet = getSheet_();
+    const row = findRow_(sheet, id);
+    if (row < 0) return { ok: false, error: "not found" };
+    // 一般ユーザーは「自分の申請」のみ取消可能（状態は問わない＝ミス時の自己取消）
+    if (!user.legacy && user.role !== "admin") {
+      const applicantId = String(
+        sheet.getRange(row, HEADERS.indexOf("applicantId") + 1).getValue()
+      );
+      if (applicantId !== user.username) {
+        throw new Error("forbidden");
+      }
     }
-  }
-  const fileId = sheet
-    .getRange(row, HEADERS.indexOf("imageFileId") + 1)
-    .getValue();
-  if (fileId) {
-    try {
-      DriveApp.getFileById(fileId).setTrashed(true);
-    } catch (err) {
-      // 画像削除に失敗しても行削除は続行
-    }
-  }
-  sheet.deleteRow(row);
-  return { ok: true };
+    const fileId = sheet
+      .getRange(row, HEADERS.indexOf("imageFileId") + 1)
+      .getValue();
+    trashReceiptImage_(fileId);
+    sheet.deleteRow(row);
+    return { ok: true };
+  });
 }
 
 /* ========================= AIレシート解析 ========================= */

@@ -146,7 +146,7 @@ const sandbox = {
       setProperty: (k, v) => { props[k] = v; },
     }),
   },
-  SpreadsheetApp: {},
+  SpreadsheetApp: { flush: () => {} },
   Session: { getScriptTimeZone: () => "Asia/Tokyo" },
   Utilities: {
     // タイムゾーンを固定オフセットで再現する（PL連携の日付ずれを検証するため）
@@ -789,11 +789,11 @@ console.log("✓ ログイン30日・失効（再発行/パスワード変更）
   [
     "status", "bootstrap", "list", "setup", "login", "loginCode", "listUsers", "upsertUser",
     "issueAccessCode", "addDepartment", "deleteDepartment", "analyzeReceipt", "create", "delete",
-    "createMany", "saveTemplate", "deleteTemplate", "listRecurring", "saveRecurring", "deleteRecurring", "updateAmount",
+    "createMany", "saveTemplate", "deleteTemplate", "listRecurring", "saveRecurring", "deleteRecurring", "updateAmount", "update",
   ].forEach((a) => assert.ok(known(a), `画面が使う ${a} が残っている`));
   [
     "me", "changePassword", "listDepartments", "lookupFare", "listFares", "upsertFare", "deleteFare",
-    "receiptImage", "listVendorMemory", "deleteVendorMemory", "update", "syncPl",
+    "receiptImage", "listVendorMemory", "deleteVendorMemory", "syncPl",
   ].forEach((a) => assert.ok(!known(a), `削除した ${a} は unknown action になる`));
   const st = post({ action: "status" });
   assert.strictEqual(st.ok, true);
@@ -997,5 +997,86 @@ console.log("✓ 利用コードの失敗が続いたら一時停止");
   sandbox.DriveApp = {};
 }
 console.log("✓ 領収書フォルダ（ゴミ箱・削除済みなら作り直す）");
+
+// 申請の修正・送り直しの二重防止・ゴミ箱の下位フォルダ
+{
+  const adminToken = g.actionLogin_({ username: "boss", password: bossPassword }).token;
+  const admin = g.requireUser_(adminToken, true);
+  const mk = (name) => {
+    const r = g.actionIssueAccessCode_({ token: adminToken, user: { displayName: name, department: ["人材"] } });
+    return g.requireUser_(g.actionLoginCode_({ code: r.code }).token, false);
+  };
+  const a = mk("修正の人");
+  const b = mk("よその人");
+  const exp = sheets["経費データ"];
+  const H = val("HEADERS");
+  const count = (id) => exp.rows.filter((r) => r[0] === id).length;
+  const base = { id: "u1", date: "2026-12-03", category: "交通費", vendor: "駅", amount: 300 };
+
+  // 送り直し: 同じIDは1行のまま。他人のIDとは重ねられない
+  g.createExpense_(base, a);
+  assert.strictEqual(g.createExpense_(base, a).record.amount, 300, "保存済みのものを返す");
+  assert.strictEqual(count("u1"), 1, "送り直しても1行のまま");
+  assert.throws(() => g.createExpense_(base, b), /重複/, "他人の申請は返さない");
+  const many = [{ ...base, id: "u2" }, { ...base, id: "u3", date: "2026-12-04" }];
+  g.createExpenses_(many, a);
+  g.createExpenses_(many, a);
+  assert.strictEqual(count("u2") + count("u3"), 2, "まとめて申請も二重にならない");
+
+  // 修正: 送った項目だけ変わる。申請者・ID・列の数は変わらない
+  const r = g.updateExpense_("u1", { date: "2026-11-30", amount: 450, vendor: "JR", payment: "会社払い", applicantId: "boss" }, a).record;
+  assert.deepStrictEqual([r.date, r.amount, r.vendor, r.category], ["2026-11-30", 450, "JR", "交通費"]);
+  assert.strictEqual(r.applicantId, a.username, "申請者は変えられない");
+  assert.strictEqual(r.payment, "立替", "スタッフは支払区分を変えられない");
+  const row = exp.rows.find((x) => x[0] === "u1");
+  assert.strictEqual(row.length, H.length);
+  assert.strictEqual(row[H.indexOf("amount")], 450, "シートに書かれている");
+  assert.throws(() => g.updateExpense_("u1", { amount: 1 }, b), /forbidden/, "他人の申請は直せない");
+  assert.throws(() => g.updateExpense_("u1", { amount: 0 }, a), /金額/);
+  assert.throws(() => g.updateExpense_("u1", { date: "12/3" }, a), /日付/);
+  assert.throws(() => g.updateExpense_("u1", { category: "謎" }, a), /費目/);
+  assert.throws(() => g.updateExpense_("none", { amount: 1 }, a), /見つかりません/);
+
+  // 金額未確定: 確定できるのは管理者だけ
+  row[H.indexOf("estimated")] = "未確定";
+  assert.strictEqual(g.updateExpense_("u1", { estimated: false }, a).record.estimated, "未確定");
+  const ad = g.updateExpense_("u1", { amount: 500, estimated: false, payment: "会社払い" }, admin).record;
+  assert.deepStrictEqual([ad.estimated, ad.payment, ad.amount], ["", "会社払い", 500], "管理者は確定・区分の変更ができる");
+
+  // 画像の差し替え: 新しい方を書いてから前の画像を捨てる。途中で行が消えたら新しい方を捨てる
+  const orig = { save: g.saveReceiptImage_, trash: g.trashReceiptImage_ };
+  const trashed = [];
+  sandbox.trashReceiptImage_ = (id) => id && trashed.push(id);
+  row[H.indexOf("imageFileId")] = "OLD";
+  sandbox.saveReceiptImage_ = () => ({ imageFileId: "NEW", imageUrl: "url" });
+  assert.strictEqual(g.updateExpense_("u1", { imageBase64: "AA" }, a).record.imageFileId, "NEW");
+  assert.deepStrictEqual(trashed, ["OLD"]);
+  // 画像の保存中に上の行が消えて位置がずれても、正しい行に書く
+  sandbox.saveReceiptImage_ = () => {
+    exp.deleteRow(exp.rows.findIndex((x) => x[0] === "u1") + 1);
+    exp.appendRow(row);
+    return { imageFileId: "NEW2", imageUrl: "url" };
+  };
+  g.updateExpense_("u1", { imageBase64: "AA", amount: 777 }, a);
+  assert.strictEqual(exp.rows.find((x) => x[0] === "u1")[H.indexOf("amount")], 777, "ずれた後の行に書く");
+  assert.strictEqual(exp.rows.find((x) => x[0] === "u2")[H.indexOf("amount")], 300, "ほかの行は書き換えない");
+  sandbox.saveReceiptImage_ = () => {
+    exp.deleteRow(exp.rows.findIndex((x) => x[0] === "u1") + 1);
+    return { imageFileId: "NEW3", imageUrl: "url" };
+  };
+  assert.throws(() => g.updateExpense_("u1", { imageBase64: "AA" }, a), /見つかりません/);
+  assert.ok(trashed.includes("NEW3"), "書けなかった画像は残さない");
+  sandbox.saveReceiptImage_ = orig.save;
+  sandbox.trashReceiptImage_ = orig.trash;
+
+  // 事業部・月のフォルダがゴミ箱にあるときも、作り直す
+  const list = [{ id: "t", isTrashed: () => true }];
+  const parent = {
+    getFoldersByName: () => ({ hasNext: () => list.length > 0, next: () => list.shift() }),
+    createFolder: () => ({ id: "fresh" }),
+  };
+  assert.strictEqual(g.getOrCreateSubfolder_(parent, "人材").id, "fresh", "ゴミ箱のフォルダには保存しない");
+}
+console.log("✓ 申請の修正・送り直しの二重防止・ゴミ箱の下位フォルダ");
 
 console.log("\nすべて成功");
