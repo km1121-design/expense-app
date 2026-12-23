@@ -12,6 +12,9 @@
 
 const CONFIG_KEY = "expense-app:config";
 const SESSION_KEY = "expense-app:session";
+// 利用コードを端末に覚えておく。ログインが切れても自動で入り直す（毎回入力しない）。
+// 「ログアウト」で消す。コードが違う（再発行された）と分かったときも消す。
+const CODE_KEY = "expense-app:code";
 const CACHE_KEY = "expense-lite:months"; // 一覧キャッシュ（月ごと）。旧名のまま（変えると一度キャッシュが消える）
 
 const CATEGORIES = ["交通費", "交際費", "会議費", "消耗品費", "通信費", "宿泊費", "システム利用料", "その他"];
@@ -238,6 +241,14 @@ function showLogin(message) {
   $("#loginModeBtn").hidden = setup;
   $("#loginModeBtn").textContent = byCode ? "IDとパスワードでログイン（管理者）" : "利用コードでログイン";
   $("#loginErr").textContent = message || "";
+  const saved = savedCode();
+  if (byCode && saved && !$("#loginCode").value) $("#loginCode").value = saved;
+  // ログインが切れただけなら、覚えている利用コードで自動で入り直す（1回だけ）
+  if (byCode && saved && /有効期限/.test(message || "") && !state.autoLogin) {
+    state.autoLogin = true;
+    $("#loginErr").textContent = "ログインし直しています…";
+    login().finally(() => (state.autoLogin = false));
+  }
 }
 
 function showApp() {
@@ -350,9 +361,11 @@ async function sync() {
     return;
   }
   if (!data.user) {
+    // ログインが切れていた（30日使わなかった・コードの再発行など）。
+    // 利用コードを覚えていれば、showLogin がそのまま入り直す
     state.session = null;
     writeJson(SESSION_KEY, null);
-    showLogin("");
+    showLogin(savedCode() ? "ログインの有効期限が切れました" : "");
     return;
   }
   state.session.user = data.user;
@@ -394,6 +407,12 @@ async function start() {
     }
   }
 
+  if (state.endpoint && !state.session && savedCode()) {
+    // ログインは切れているが、利用コードを覚えている → そのまま入る
+    state.loginMode = "code";
+    showLogin("");
+    return login();
+  }
   if (!state.endpoint || !state.session) return showLogin("");
 
   // 通信の前に前回の一覧を描く（白い画面を見せない）
@@ -442,10 +461,16 @@ async function login() {
           : await api({ action: "login", username: $("#loginId").value.trim(), password: $("#loginPw").value });
     state.session = { token: data.token, user: data.user };
     writeJson(SESSION_KEY, state.session);
+    if (mode === "code") saveCode($("#loginCode").value.trim());
     $("#loginPw").value = "";
     $("#loginCode").value = "";
     await sync();
   } catch (err) {
+    // 覚えていたコードが通らない（再発行・無効化）なら忘れる。通信の失敗では消さない
+    if (state.loginMode === "code" && /利用コードが違います|無効化/.test(err.message)) {
+      saveCode(null);
+      $("#loginCode").value = "";
+    }
     // 管理者がまだ一人もいない（初回）。作成の画面へ切り替える
     if (/初期設定/.test(err.message)) {
       state.loginMode = "setup";
@@ -475,7 +500,26 @@ function logout() {
   state.months = {};
   writeJson(SESSION_KEY, null);
   writeJson(CACHE_KEY, null);
+  saveCode(null); // ログアウトしたら、覚えている利用コードも消す（自動で入り直さない）
+  $("#loginCode").value = "";
   showLogin("");
+}
+
+function savedCode() {
+  try {
+    return localStorage.getItem(CODE_KEY) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function saveCode(code) {
+  try {
+    if (code) localStorage.setItem(CODE_KEY, code);
+    else localStorage.removeItem(CODE_KEY);
+  } catch (e) {
+    // 保存できない端末（プライベートブラウズ等）では毎回入力になる
+  }
 }
 
 /* ---------- レシート画像 → AI読み取り ---------- */
