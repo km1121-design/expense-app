@@ -335,6 +335,7 @@ label.inline { flex-direction: row; align-items: center; gap: 6px; white-space: 
 .tag[data-cat="消耗品費"] { background: #dcfce7; color: #166534; }
 .tag[data-cat="通信費"] { background: #fef3c7; color: #92400e; }
 .tag[data-cat="宿泊費"] { background: #e0e7ff; color: #3730a3; }
+.tag[data-cat="水道光熱費"] { background: #ffedd5; color: #9a3412; }
 .tag[data-cat="システム利用料"] { background: #ccfbf1; color: #115e59; }
 .flag { color: var(--danger); }
 /* 会社払い・金額未確定の印（管理者の一覧） */

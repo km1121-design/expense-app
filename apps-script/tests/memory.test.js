@@ -920,6 +920,11 @@ console.log("✓ よく使う申請（登録・上書き・重複・上限・本
   assert.strictEqual(g.createExpense_({ id: "p2", date: "2026-11-02", amount: 500, category: "その他", payment: "会社払い" }, admin).record.payment, "会社払い");
   assert.strictEqual(g.createExpense_({ id: "p3", date: "2026-11-02", amount: 500, category: "その他" }, admin).record.payment, "立替", "既定は立替");
   assert.ok(val("RECEIPT_CATEGORIES").includes("システム利用料"));
+  assert.ok(val("RECEIPT_CATEGORIES").includes("水道光熱費"));
+  // 画面とサーバーの費目がずれると、画面で選べるのに保存で失敗する
+  const appJs = fs.readFileSync(__dirname + "/../../expense-app/app.js", "utf8");
+  assert.strictEqual(JSON.stringify(JSON.parse(appJs.match(/const CATEGORIES = (\[.*?\]);/)[1])),
+    JSON.stringify(val("RECEIPT_CATEGORIES")), "費目は画面とサーバーで同じ");
 
   // 管理者だけが扱える
   assert.throws(() => g.actionListRecurring_({ token: ts }), /forbidden|権限|管理者/);

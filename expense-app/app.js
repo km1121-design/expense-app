@@ -17,7 +17,7 @@ const SESSION_KEY = "expense-app:session";
 const CODE_KEY = "expense-app:code";
 const CACHE_KEY = "expense-lite:months"; // 一覧キャッシュ（月ごと）。旧名のまま（変えると一度キャッシュが消える）
 
-const CATEGORIES = ["交通費", "交際費", "会議費", "消耗品費", "通信費", "宿泊費", "システム利用料", "その他"];
+const CATEGORIES = ["交通費", "交際費", "会議費", "消耗品費", "通信費", "宿泊費", "水道光熱費", "システム利用料", "その他"];
 const PAY_ADVANCE = "立替"; // スタッフが払い、本人へ精算する（スタッフの申請は常にこれ）
 const PAY_COMPANY = "会社払い"; // 会社のカード・引き落とし（管理者だけが付けられる）
 const GROUP_KEYS = { month: "月", department: "事業部", applicant: "申請者", category: "費目" };
