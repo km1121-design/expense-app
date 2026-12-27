@@ -274,8 +274,14 @@ CORS のプリフライトを避けるため、JSON を `text/plain` で送っ�
 
 ### AI解析の速さは出力トークン数で決まる
 
-画像の縮小・`thinking` 無効化・`temperature:0`・`maxOutputTokens` はすでに入っている。
+画像の縮小と、考える量（thinking）の抑制はすでに入っている。
 残る変数は**モデルに何行書かせるか**と**何回呼ぶか**の2つ。
+
+- **考える量は `generationConfig.thinkingConfig.thinkingLevel` で送る。** `generationConfig` の直下に
+  置くと 400 になる。別名（`gemini-flash-latest`）にも必ず送ること。以前は名前に `gemini-3` を含む
+  モデルにしか送っておらず、最初に使う別名では既定の量だけ考えていて遅かった。
+- `maxOutputTokens` には考えた分も含まれる。小さくしても速くならず、JSONが途中で切れて失敗する。
+- 実際の時間・モデル・トークン数は Apps Script の「実行数」のログに出る（`Gemini解析 …ms`）。
 
 - `raw_text` は抽出の根拠（グラウンディング）として必要だが、書かせるほど遅くなる。
   **精度と速度はこの1つのつまみで正面から綱引きする。**

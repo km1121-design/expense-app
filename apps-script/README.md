@@ -342,6 +342,9 @@ createdAt, department`。`department` は `人材,BAR` のようにカンマ区�
 
 `GEMINI_MODEL` を pro 系にする、`GEMINI_THINKING` を `default` に戻す、
 `RECEIPT_RAW_TEXT_MAX_LINES` を増やす、で上がります（いずれも毎回遅くなります）。
+
+読み取りにかかった時間は、Apps Script のエディタの「実行数」で確かめられます
+（ログに `Gemini解析 モデル名 …ms` と出ます。レシートの内容は記録しません）。
 読めなかった分だけ上位モデルへ回したい場合は、上記「読めなかったときだけ上位モデルへ
 回す」を使ってください。
 
