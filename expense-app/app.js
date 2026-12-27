@@ -38,6 +38,7 @@ const state = {
   recurring: null, // 定期経費（管理者のみ。アカウント画面を開いたときに読む）
   recurringEdit: "", // 編集中の定期経費の登録ID
   reading: false, // AIが読み取り中（申請ボタンを止める）
+  split: null, // 光熱費を等分したときの、割る前の内容（元に戻すため）
   templates: [], // よく使う申請（自分の分。起動時に bootstrap で受け取る）
   quickEdit: false, // よく使う申請の編集中（✕で消せる）
   mode: "", // 入力の始め方: "photo" / "manual" / "template"
@@ -381,7 +382,10 @@ function setChip(box, input, v) {
   $(box).closest(".field").classList.remove("is-missing");
 }
 const renderCategoryChips = () => renderChips("#catChips", "#fCategory", CATEGORIES);
-const setCategory = (v) => setChip("#catChips", "#fCategory", CATEGORIES.includes(v) ? v : "");
+const setCategory = (v) => {
+  setChip("#catChips", "#fCategory", CATEGORIES.includes(v) ? v : "");
+  renderSplit();
+};
 const lastDeptKey = () => "expense-app:lastDept:" + ((state.session && state.session.user.username) || "");
 
 /**
@@ -405,6 +409,61 @@ function fillDepartments() {
   $("#fPayment").value = PAY_ADVANCE;
   renderChips("#payChips", "#fPayment", [PAY_ADVANCE, PAY_COMPANY]);
   $("#payField").hidden = !isAdmin();
+}
+
+/* ---------- 光熱費の等分（住人と会社で割り、会社負担分だけを計上する） ---------- */
+const SPLIT_CATEGORY = "水道光熱費";
+const SPLIT_DEPT = "GoonerHouse";
+const SPLIT_PEOPLE = 4; // 住人3名 + 会社。住人の人数が変わったらここを直す
+
+function renderSplit() {
+  const s = state.split;
+  $("#splitBar").hidden = !s && !(isAdmin() && $("#fCategory").value === SPLIT_CATEGORY);
+  $("#splitMsg").hidden = !s;
+  $("#splitMsg").textContent = s ? `全体 ${yen(s.amount)} の1/${SPLIT_PEOPLE}（会社負担分）にしました` : "";
+  $("#splitBtn").textContent = s ? "元に戻す" : `🏠 ${SPLIT_PEOPLE}等分して会社負担分にする`;
+}
+
+/** 事業部・支払区分をまとめて入れる。自分の割り当てに無い事業部も選べるように出す */
+function setDeptAndPayment(dept, payment, extra) {
+  fillDepartments();
+  if (extra && !$(`#deptChips [data-v="${extra}"]`)) {
+    const list = [...document.querySelectorAll("#deptChips .chip")].map((c) => c.dataset.v);
+    renderChips("#deptChips", "#fDept", [...list, extra], (d) => d || "（未設定）");
+    $("#deptField").hidden = false;
+  }
+  setChip("#deptChips", "#fDept", dept);
+  setChip("#payChips", "#fPayment", payment);
+}
+
+function applySplit() {
+  const amount = Math.round(Number($("#fAmount").value) || 0);
+  if (amount < SPLIT_PEOPLE) {
+    toast("先に、全体の金額を入れてください");
+    $("#fAmount").focus();
+    return;
+  }
+  state.split = { amount, desc: $("#fDesc").value, dept: $("#fDept").value, payment: $("#fPayment").value };
+  $("#fAmount").value = Math.floor(amount / SPLIT_PEOPLE); // 住人の額は切り上げ、端数は会社側で調整する
+  const note = `全体${amount.toLocaleString("ja-JP")}円の1/${SPLIT_PEOPLE}を会社負担`;
+  const desc = state.split.desc.trim();
+  $("#fDesc").value = desc ? desc.slice(0, $("#fDesc").maxLength - note.length - 1) + "｜" + note : note;
+  const dept = state.departments.includes(SPLIT_DEPT) ? SPLIT_DEPT : state.split.dept;
+  setDeptAndPayment(dept, PAY_COMPANY, dept);
+  renderSplit();
+  updateSubmit();
+}
+
+/** 等分する前の内容に戻す（写真を替えたとき・読み取りの結果が届いたときも、割った額が残らないように呼ぶ） */
+function undoSplit() {
+  const s = state.split;
+  if (!s) return;
+  state.split = null;
+  $("#fAmount").value = s.amount;
+  $("#fDesc").value = s.desc;
+  setDeptAndPayment(s.dept, s.payment);
+  renderSplit();
+  updateSubmit();
 }
 
 /** 事業部のチェックボックス群。マスタから消えた事業部も、付いていれば外せるように出す */
@@ -658,6 +717,7 @@ async function onPhoto(e) {
   input.value = ""; // 同じ写真を選び直しても反応するように
   if (!file) return;
   const gen = ++state.analyzing;
+  undoSplit();
   const dataUrl = await shrink(file);
   if (gen !== state.analyzing) return;
   if (!dataUrl) {
@@ -681,6 +741,7 @@ async function onPhoto(e) {
     const data = await api({ action: "analyzeReceipt", imageBase64: state.image.base64, imageMime: state.image.mime });
     if (gen !== state.analyzing) return; // 別の画像に差し替えられた
     const f = data.fields || {};
+    undoSplit();
     if (f.date) $("#fDate").value = f.date;
     if (f.amount) $("#fAmount").value = f.amount;
     if (f.category && CATEGORIES.includes(f.category)) setCategory(f.category);
@@ -725,6 +786,7 @@ function resetForm() {
   state.pending = null;
   state.image = null;
   state.reading = false;
+  state.split = null;
   $("#applyForm").reset();
   $("#preview").removeAttribute("src");
   $("#shotDone").hidden = true;
@@ -947,7 +1009,7 @@ async function submitMany(base, wantTpl) {
       saved = [];
       for (const r of records) saved.push((await api({ action: "create", record: r })).record || r);
     }
-    rememberDept(base.department);
+    if (!state.split) rememberDept(base.department);
     saved.forEach((r) => addToMonths(normalize(r)));
     persistMonths();
     const tplOk = wantTpl && (await saveTemplateFrom(base));
@@ -1007,7 +1069,7 @@ async function onSubmit(e) {
   updateSubmit();
   try {
     const data = await api({ action: "create", record });
-    rememberDept(record.department);
+    if (!state.split) rememberDept(record.department);
     // 保存済みのレコードが返るので、一覧を取り直さずにそのまま加える
     addToMonths(normalize(data.record || record));
     persistMonths();
@@ -1945,6 +2007,7 @@ $("#deptRows").addEventListener("click", onDeptRowsClick);
 $("#closeIssuedBtn").addEventListener("click", () => ($("#issued").hidden = true));
 ["#photo", "#photoCam", "#photoRetake"].forEach((s) => $(s).addEventListener("change", onPhoto));
 $("#fAmount").addEventListener("input", updateSubmit);
+$("#splitBtn").addEventListener("click", () => (state.split ? undoSplit() : applySplit()));
 // 領収書がないとき（交通費など）は、写真なしで入力欄を開く
 $("#manualBtn").addEventListener("click", openManual);
 $("#quickList").addEventListener("click", onQuickClick);

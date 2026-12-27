@@ -127,6 +127,11 @@
             <div class="chipset" id="catChips" role="radiogroup" aria-label="費目"></div>
             <input type="hidden" id="fCategory" />
           </div>
+          <!-- 光熱費を住人と会社で割る（管理者だけ。費目が水道光熱費のとき） -->
+          <div class="split" id="splitBar" hidden>
+            <span id="splitMsg" hidden></span>
+            <button type="button" class="link" id="splitBtn"></button>
+          </div>
           <!-- 事業部が1つの人には出さない（自動で入る） -->
           <div class="field" id="deptField">
             <span class="field__label">事業部</span>
