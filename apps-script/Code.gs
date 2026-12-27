@@ -167,7 +167,7 @@ const DEFAULT_DEPARTMENTS = [
  * ときだけ `RECEIPT_RAW_TEXT_RETRY_LINES` で丁寧に読み直す（大半の申請は
  * 1回目で終わるため、平均の待ち時間を増やさずに読み取れる範囲を広げられる）。
  */
-const RECEIPT_RAW_TEXT_MAX_LINES = 12;
+const RECEIPT_RAW_TEXT_MAX_LINES = 6;
 /** 読み直し時の上限。難しいレシートはここで根拠を厚くする */
 const RECEIPT_RAW_TEXT_RETRY_LINES = 24;
 
@@ -1812,7 +1812,9 @@ function buildReceiptPrompt_(maxLines) {
     "・date: 発行日を yyyy-MM-dd で。和暦は西暦へ変換（令和N年 = 2018+N。例: 令和6年→2024年、R8→2026年）。" +
     "『2026年7月15日』『26/07/15』『7/15』等の表記に対応。年の記載が無い場合は " + today + " を基準に" +
     "直近の過去日として補う（未来日にしない）。日と月の判別に迷う場合は日本式（月/日）と解釈する。" +
-    "利用日と発行日が異なる場合は発行日を採用。\n" +
+    "利用日と発行日が異なる場合は発行日を採用。" +
+    "公共料金などの払込受領証・領収証書では、丸い領収日付印の日付（例: 26.12.02 → 2026-12-02）を採用し、" +
+    "支払期限・請求年月・検針日・使用期間は採用しない。\n" +
     "・amount: 実際に支払った税込の合計金額（整数・円）。『合計』『税込合計』『ご請求額』『お会計』『領収金額』を最優先。" +
     "『小計』『税抜』『内消費税』『お預り/預り金』『お釣り/釣銭』『現金』『クレジット』『ポイント利用』『前回残高』は絶対に採用しない。" +
     "割引・値引後の最終支払額を採る。\n" +
@@ -1820,7 +1822,9 @@ function buildReceiptPrompt_(maxLines) {
     "または住所・電話番号・インボイス登録番号（T+13桁）が並ぶ発行者情報ブロックの先頭にある。" +
     "次のものは店名ではないので絶対に採用しない: 宛名（『〇〇様』『〇〇御中』『上記正に領収いたしました』の相手先）、" +
     "『領収書』『レシート』『お買上票』等の見出し、住所・電話番号・登録番号そのもの、商品名・品目名、" +
-    "『但し書き』の内容、決済会社名（〇〇Pay/カード会社）。支店名や法人格（株式会社等）は含めてよい。\n" +
+    "『但し書き』の内容、決済会社名（〇〇Pay/カード会社）。" +
+    "公共料金などの払込受領証では『受取人』や請求元の会社（電気・ガス・水道など）を採用し、" +
+    "日付印のコンビニ名や『収納代行』の会社は採用しない。支店名や法人格（株式会社等）は含めてよい。\n" +
     "・category: 品目から最適な経費科目を1つ（交通費=切符/IC/タクシー/高速/駐車, 交際費=接待飲食/手土産, " +
     "会議費=打合せ飲食/会議室, 消耗品費=文具/日用品/備品, 通信費=携帯/切手/宅配便, 宿泊費=ホテル/旅館, その他=該当なし）。\n" +
     "・description: 何の支払いかを15文字以内で簡潔に（例: 取引先との会食、事務用品購入）。\n\n" +
@@ -2207,18 +2211,20 @@ function callGemini_(body, model, maxLines) {
       responseMimeType: "application/json",
       responseSchema: schema,
       temperature: 0,
-      maxOutputTokens: 1200, // 出力を絞って生成時間を短縮
+      // 上限には「考えるためのトークン」も含まれる。小さいと考えるだけで使い切り、
+      // JSONが途中で切れて読み取りに失敗する（上限を上げても、書く量は増えない）
+      maxOutputTokens: 4096,
     },
   };
   // 思考時間の短縮（レシート読み取りは推論より知覚のタスク）。
-  // 3.x 系は thinkingLevel、2.5 系は thinkingConfig.thinkingBudget=0 で無効化。
+  // 2.5 系は thinkingBudget=0 で無効化、それ以外（3 以降）は thinkingLevel で抑える。
+  // 別名（gemini-flash-latest 等）は名前から世代が分からないが、指しているのは現行の
+  // モデルなので thinkingLevel を送る。送らないとモデル既定の量だけ考えて遅くなる。
   const level = String(getProp_("GEMINI_THINKING") || "low").toLowerCase();
   if (level !== "default") {
-    if (/gemini-3/.test(model)) {
-      payload.generationConfig.thinkingLevel = level; // minimal | low | medium | high
-    } else if (/gemini-2\.5/.test(model)) {
-      payload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
+    payload.generationConfig.thinkingConfig = /gemini-2\.5/.test(model)
+      ? { thinkingBudget: 0 }
+      : { thinkingLevel: level.toUpperCase() }; // LOW | MEDIUM | HIGH（MINIMAL は非対応のモデルがある）
   }
   const url =
     "https://generativelanguage.googleapis.com/v1beta/models/" +
@@ -2234,12 +2240,12 @@ function callGemini_(body, model, maxLines) {
     });
   };
 
+  const startedAt = Date.now();
   let res = fetchOnce(payload);
   let code = res.getResponseCode();
   let body2 = res.getContentText();
   // 思考制御フィールド非対応モデルは 400 になるため、その場合は外して1回だけ再試行
   if (code === 400 && /thinking/i.test(body2)) {
-    delete payload.generationConfig.thinkingLevel;
     delete payload.generationConfig.thinkingConfig;
     res = fetchOnce(payload);
     code = res.getResponseCode();
@@ -2256,6 +2262,12 @@ function callGemini_(body, model, maxLines) {
     const msg = data && data.error && data.error.message ? data.error.message : "HTTP " + code;
     throw new Error("Gemini解析エラー(" + model + " / HTTP " + code + "): " + msg);
   }
+  // 遅いときに原因を追えるよう、時間とトークン数だけを実行ログに残す（内容は残さない）
+  const usage = data.usageMetadata || {};
+  console.log(
+    "Gemini解析 " + String(data.modelVersion || model) + " " + (Date.now() - startedAt) + "ms" +
+      " 考える=" + (usage.thoughtsTokenCount || 0) + " 書く=" + (usage.candidatesTokenCount || 0)
+  );
   const cand = (data.candidates || [])[0];
   if (!cand || !cand.content) throw new Error("Gemini解析が応答を返しませんでした（" + model + "）");
   let text = "";

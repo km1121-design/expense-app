@@ -311,7 +311,7 @@ g.analyzeWithGemini_ = recordingStub(() => ({
 res = g.actionAnalyzeReceipt_({ token: "", imageBase64: "x" });
 assert.strictEqual(seen.length, 1, "読めていれば1回で終わる");
 assert.strictEqual(res.escalated, false);
-assert.strictEqual(seen[0].lines, 12, "1回目は速度優先の行数");
+assert.strictEqual(seen[0].lines, 6, "1回目は速度優先の行数");
 
 // (b) 金額が取れなければ、行数を増やして読み直す（プロバイダ未設定なので同じ無料枠のまま）
 seen = [];
@@ -506,6 +506,40 @@ assert.ok(
 );
 assert.ok(attempted.length > 3, "全滅後に一覧から拾い直して追い試ししている");
 console.log("✓ tryGeminiModels_: 候補が全滅しても、使えるモデルを調べて自動で復旧する");
+
+/* -------- 20b. 考える量は、別名のモデルにも正しい場所で送る -------- */
+{
+  const keep = sandbox.UrlFetchApp;
+  const sent = [];
+  let reject = false;
+  const reply = (code, obj) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(obj) });
+  sandbox.UrlFetchApp = {
+    fetch: (url, opt) => {
+      const cfg = JSON.parse(opt.payload).generationConfig;
+      sent.push(cfg);
+      if (reject && cfg.thinkingConfig) return reply(400, { error: { message: "Thinking level is not supported" } });
+      return reply(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({
+        raw_text: "東京ガス株式会社", date: "2026-12-02", amount: 9576, vendor: "東京ガス株式会社",
+        category: "その他", description: "ガス代",
+      }) }] } }] });
+    },
+  };
+  const read = (model) => g.callGemini_({ imageBase64: "x" }, model, 6);
+  assert.strictEqual(read("gemini-flash-latest").fields.amount, 9576);
+  read("gemini-3-flash-preview");
+  read("gemini-2.5-flash");
+  assert.deepStrictEqual(sent.map((c) => JSON.stringify(c.thinkingConfig)),
+    ['{"thinkingLevel":"LOW"}', '{"thinkingLevel":"LOW"}', '{"thinkingBudget":0}'],
+    "別名・3系は thinkingLevel、2.5系は thinkingBudget");
+  assert.ok(sent.every((c) => !("thinkingLevel" in c)), "generationConfig の直下には置かない（400になる）");
+  assert.ok(sent.every((c) => c.maxOutputTokens >= 4096), "考える分で上限を使い切らない");
+  sent.length = 0;
+  reject = true;
+  assert.strictEqual(read("gemini-flash-latest").fields.vendor, "東京ガス株式会社", "非対応なら外して送り直す");
+  assert.strictEqual(sent.length, 2, "送り直しは1回だけ");
+  sandbox.UrlFetchApp = keep;
+}
+console.log("✓ callGemini_: 考える量を抑える設定を、別名のモデルにも送る");
 
 /* -------- 21. それでも駄目なら、全モデルの失敗理由と使えるモデルを返す -------- */
 attempted = [];
