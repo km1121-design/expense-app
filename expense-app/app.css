@@ -32,14 +32,19 @@ body {
   font: 15px/1.55 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
   -webkit-text-size-adjust: 100%;
 }
-main { max-width: 760px; margin: 0 auto; padding: 12px 16px 40px; }
+/* 全画面のアプリで横向きにしたとき、切り欠きに隠れないように端を空ける */
+main {
+  max-width: 760px; margin: 0 auto;
+  padding: 12px max(16px, env(safe-area-inset-right)) 40px max(16px, env(safe-area-inset-left));
+}
 h2 { margin: 0; font-size: 17px; }
 h3 { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; }
 
 /* ---------- ヘッダー ---------- */
 .bar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--line);
+  padding: max(10px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+  background: var(--card); border-bottom: 1px solid var(--line);
   position: sticky; top: 0; z-index: 10;
 }
 .bar h1 { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 8px; }
@@ -59,11 +64,11 @@ h3 { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field__label { font-size: 13px; color: var(--muted); }
-input, select {
+input, select, textarea {
   font: inherit; color: var(--text); padding: 10px 12px; min-width: 0;
   border: 1px solid var(--line); border-radius: 10px; background: #fff;
 }
-input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .note { margin: 0; font-size: 13px; color: var(--muted); min-height: 1em; }
 .err { margin: 0; color: var(--danger); font-size: 13px; min-height: 1em; }
@@ -218,6 +223,11 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 }
 .mine b { display: inline-block; font-variant-numeric: tabular-nums; }
 .mine span:last-child { color: var(--accent); font-size: 14px; white-space: nowrap; }
+
+.install { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 4px 0; }
+.steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 14px; }
+.steps .btn { display: flex; width: 100%; margin-top: 8px; }
+textarea { width: 100%; resize: vertical; }
 
 /* ---------- 一覧: 操作の帯 ---------- */
 .toolbar { gap: 10px; }
@@ -411,7 +421,7 @@ fieldset.checks legend { font-size: 13px; color: var(--muted); margin-bottom: 6p
 
 /* ---------- スマホ ---------- */
 @media (max-width: 719px) {
-  input, select { font-size: 16px; } /* 16px未満だと、iPhone が入力のたびに画面を拡大する */
+  input, select, textarea { font-size: 16px; } /* 16px未満だと、iPhone が入力のたびに画面を拡大する */
   .grid2 { grid-template-columns: 1fr; }
   .dlg .grid2, .subForm .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toast { bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 76px); }

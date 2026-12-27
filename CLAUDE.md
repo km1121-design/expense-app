@@ -43,6 +43,8 @@ cp apps-script/Code.gs /tmp/Code.js && node --check /tmp/Code.js
 `file://` で `expense-app/index.html` を開き、`localStorage` に設定とセッションを
 書き込み、`script.google.test` へのリクエストを `page.route` で差し替えれば、
 バックエンドなしで一通り動かせる。
+再読み込みをまたいで記憶（localStorage）を確かめるときは、`python3 -m http.server` で開く
+（`file://` ではブラウザの都合で記憶が時々まるごと消え、ログインが切れたように見える）。
 
 ## デプロイ
 
@@ -229,10 +231,15 @@ Apps Script の実行時間の枠を使い切られるおそれがある。得�
 - 行番号は、画像の保存（数秒）の間に他の人の削除でずれる。**行を探してから書く・消すまでは
   `withSheetLock_` の中で続けて行う**こと。先に探した行番号を使い回すと、別の人の申請を書き換える。
 
-### ホーム画面用の manifest は付けない
+### ホーム画面のアプリ（全画面）は、iPhone では記憶が別になる
 
-アイコン（`apple-touch-icon.png`）だけ置いている。manifest で単独アプリ（standalone）にすると、
-iPhone では Safari と記憶が別になり、接続先URLと利用コードの入れ直しになる。
+`manifest.webmanifest` で単独アプリ（standalone）として開く。**iPhone では Safari と localStorage が
+別**なので、最初の1回は接続先も利用コードも無い状態で始まる。そのため接続先が無いときのログインは
+案内文の貼り付け（`loginMode: "invite"` / `parseInvite`）から始める。この入口を消さないこと。
+
+- `start_url` に接続先やコードを入れない（公開サイトから読めてしまう）。
+- **Service Worker は置かない。** 古い画面が残り続ける事故のもとで、置かなくてもホーム画面に置ける。
+  代わりに、30分以上離れて戻ったら開き直す（`onVisibility`。入力の途中では何もしない）。
 
 ### 一覧の1行は、スマホは2段・PCは表（CSSで切り替え）
 

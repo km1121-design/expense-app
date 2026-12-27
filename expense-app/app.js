@@ -211,6 +211,75 @@ function addToMonths(rec) {
   });
 }
 
+/* ---------- ホーム画面のアプリとして使う ---------- */
+/** ホーム画面のアイコンから、全画面で開いているか */
+const isStandalone = () =>
+  navigator.standalone === true || !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+// iPad は Mac と名乗るので、タッチの有無で見分ける
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const INSTALL_HIDE_KEY = "expense-app:installHidden";
+let installPrompt = null; // Android の Chrome が渡してくる「インストール」の呼び出し口
+
+function renderInstall() {
+  const phone = isIos() || /Android/.test(navigator.userAgent);
+  $("#installBar").hidden = !phone || isStandalone() || !!readJson(INSTALL_HIDE_KEY, false);
+}
+
+async function openInstall() {
+  if (installPrompt) {
+    const p = installPrompt;
+    installPrompt = null; // 1回しか使えない
+    p.prompt();
+    return;
+  }
+  // Android はブラウザと記憶が共通なので、ログイン情報のコピーは要らない
+  $("#insIos").hidden = $("#insNote").hidden = !isIos();
+  $("#insAndroid").hidden = isIos();
+  $("#insMsg").textContent = "";
+  $("#installDlg").showModal();
+}
+
+/** この端末のログイン情報（案内文のリンクと同じ形）。IDとパスワードで入った人は接続先だけになる */
+function loginLink(code) {
+  return (
+    location.origin + location.pathname + "#api=" + encodeURIComponent(state.endpoint) + (code ? "&code=" + encodeURIComponent(code) : "")
+  );
+}
+
+async function onInstallCopy() {
+  try {
+    await navigator.clipboard.writeText(loginLink(savedCode()));
+    $("#insMsg").textContent = savedCode() ? "✓ コピーしました" : "✓ 接続先をコピーしました。アプリではIDとパスワードで入ってください";
+  } catch {
+    $("#installDlg").close();
+    prompt("この内容をコピーしてください", loginLink(savedCode()));
+  }
+}
+
+/** 案内文（またはリンクだけ）から、接続先と利用コードを取り出す */
+function parseInvite(text) {
+  const m = String(text || "").match(/#(\S*(?:api|code)=\S+)/);
+  if (!m) return null;
+  const q = new URLSearchParams(m[1]);
+  const api = q.get("api") || "";
+  return /^https:\/\//.test(api) ? { api, code: q.get("code") || "" } : null;
+}
+
+// アプリとして開くと再読み込みの手段が無く、何日も前の画面のまま残る。
+// しばらく離れてから戻ったとき、入力の途中でなければ開き直す（新しい版と最新の一覧になる）
+const STALE_MS = 30 * 60 * 1000;
+let hiddenAt = 0;
+function onVisibility() {
+  if (document.hidden) return void (hiddenAt = Date.now());
+  const away = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+  if (!isStandalone() || away < STALE_MS || !state.session || $("#appView").hidden) return;
+  const busy =
+    state.sending || !$("#applyFields").hidden || document.querySelector("dialog[open]") ||
+    ["#issued", "#addUserForm", "#recForm"].some((s) => !$(s).hidden) || state.editing || $("#deptName").value;
+  if (!busy) location.reload();
+}
+
 /* ---------- 画面の切り替え ---------- */
 function toast(msg) {
   const t = $("#toast");
@@ -225,21 +294,26 @@ function showLogin(message) {
   $("#userBox").hidden = true;
   $("#loginView").hidden = false;
   // URLが未設定のとき、または失敗したとき（URL違いの可能性）は接続先も直せるようにする
-  $("#endpointRow").hidden = !!state.endpoint && !message;
+  const byInvite = state.loginMode === "invite";
+  $("#endpointRow").hidden = byInvite || (!!state.endpoint && !message);
   $("#endpoint").value = state.endpoint;
-  $("#endpoint").required = true;
+  $("#endpoint").required = !byInvite;
+  $("#inviteRow").hidden = !byInvite;
+  $("#inviteText").required = byInvite;
+  $("#inviteModeBtn").hidden = state.loginMode === "setup";
+  $("#inviteModeBtn").textContent = byInvite ? "利用コードを手で入力する" : "案内文を貼り付けてログイン";
   const mode = state.loginMode;
   const byCode = mode === "code";
   const setup = mode === "setup"; // まだ管理者がいない（初回）
   $("#codeRow").hidden = !byCode;
-  $("#pwRows").hidden = byCode;
+  $("#pwRows").hidden = byCode || byInvite;
   $("#nameRow").hidden = !setup;
   $("#loginCode").required = byCode;
-  $("#loginId").required = $("#loginPw").required = !byCode;
+  $("#loginId").required = $("#loginPw").required = !byCode && !byInvite;
   $("#setupName").required = setup;
   $("#loginTitle").textContent = setup ? "最初の管理者を作る" : "ログイン";
   $("#loginSubmit").textContent = setup ? "管理者を作成" : "ログイン";
-  $("#loginModeBtn").hidden = setup;
+  $("#loginModeBtn").hidden = setup || byInvite;
   $("#loginModeBtn").textContent = byCode ? "IDとパスワードでログイン（管理者）" : "利用コードでログイン";
   $("#loginErr").textContent = message || "";
   const saved = savedCode();
@@ -264,6 +338,7 @@ function showApp() {
   fillDepartments();
   updateSubmit();
   renderQuick();
+  renderInstall();
   render();
 }
 
@@ -414,6 +489,7 @@ async function start() {
     showLogin("");
     return login();
   }
+  if (!state.endpoint) state.loginMode = "invite"; // 初めて開いた端末（ホーム画面のアプリの初回など）
   if (!state.endpoint || !state.session) return showLogin("");
 
   // 通信の前に前回の一覧を描く（白い画面を見せない）
@@ -436,10 +512,28 @@ async function start() {
 /* ---------- ログイン ---------- */
 function onLogin(e) {
   e.preventDefault();
+  if (state.loginMode === "invite") return loginByInvite();
   if (!$("#endpointRow").hidden) {
     state.endpoint = $("#endpoint").value.trim();
     writeJson(CONFIG_KEY, { ...(readJson(CONFIG_KEY, {}) || {}), endpoint: state.endpoint });
   }
+  return login();
+}
+
+function loginByInvite() {
+  const inv = parseInvite($("#inviteText").value);
+  if (!inv) {
+    $("#loginErr").textContent = "ログイン用のリンクが見つかりません。案内文をリンクまで全部コピーして、貼り付けてください";
+    return;
+  }
+  $("#inviteText").value = "";
+  state.endpoint = inv.api;
+  writeJson(CONFIG_KEY, { ...(readJson(CONFIG_KEY, {}) || {}), endpoint: state.endpoint });
+  // コードが無い（管理者がIDとパスワードで入っていた端末からのコピー）なら、続きを入力してもらう
+  state.loginMode = inv.code ? "code" : "password";
+  showLogin("");
+  if (!inv.code) return;
+  $("#loginCode").value = inv.code;
   return login();
 }
 
@@ -489,6 +583,11 @@ async function login() {
 
 function toggleLoginMode() {
   state.loginMode = state.loginMode === "code" ? "password" : "code";
+  showLogin("");
+}
+
+function toggleInviteMode() {
+  state.loginMode = state.loginMode === "invite" ? "code" : "invite";
   showLogin("");
 }
 
@@ -1375,13 +1474,24 @@ function csvText(list) {
   return "\uFEFF" + [head, ...rows].map((c) => c.map(csvCell).join(",")).join("\r\n") + "\r\n"; // 先頭のBOMはExcelの文字化け対策
 }
 
-function onCsv() {
+async function onCsv() {
   const list = (state.months[monthKey()] && state.shown ? state.shown : []).filter((r) => !isRejected(r));
   if (!list.length) return toast("書き出す申請がありません");
-  const url = URL.createObjectURL(new Blob([csvText(list)], { type: "text/csv;charset=utf-8" }));
+  const name = `経費_${$("#month").value || "全期間"}.csv`;
+  const file = new File([csvText(list)], name, { type: "text/csv" });
+  // iPhone のアプリ表示ではダウンロードが効かないことがあるので、共有の画面から保存・送信する
+  if (isIos() && isStandalone() && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+    } catch (err) {
+      if (err.name !== "AbortError") toast("CSVを渡せませんでした: " + err.message);
+    }
+    return;
+  }
+  const url = URL.createObjectURL(file);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `経費_${$("#month").value || "全期間"}.csv`;
+  a.download = name;
   document.body.append(a);
   a.click();
   a.remove();
@@ -1523,9 +1633,7 @@ function showIssued(name, code) {
 function inviteText() {
   const name = $("#issued").dataset.name;
   const code = $("#issuedCode").textContent;
-  const link =
-    location.origin + location.pathname + "#api=" + encodeURIComponent(state.endpoint) + "&code=" + encodeURIComponent(code);
-  return `${name}さん\n経費申請アプリの利用コードです: ${code}\n次のリンクを開くとログインできます。\n${link}`;
+  return `${name}さん\n経費申請アプリの利用コードです: ${code}\n次のリンクを開くとログインできます。\n${loginLink(code)}`;
 }
 
 async function onAddUser(e) {
@@ -1815,6 +1923,20 @@ async function onRecRowsClick(e) {
 $("#loginForm").addEventListener("submit", onLogin);
 $("#logoutBtn").addEventListener("click", logout);
 $("#loginModeBtn").addEventListener("click", toggleLoginMode);
+$("#inviteModeBtn").addEventListener("click", toggleInviteMode);
+$("#installOpen").addEventListener("click", openInstall);
+$("#installHide").addEventListener("click", () => {
+  writeJson(INSTALL_HIDE_KEY, true);
+  renderInstall();
+});
+$("#insCopy").addEventListener("click", onInstallCopy);
+$("#insClose").addEventListener("click", () => $("#installDlg").close());
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault(); // ブラウザの帯は出さず、画面の案内から呼ぶ
+  installPrompt = e;
+});
+window.addEventListener("appinstalled", () => ($("#installBar").hidden = true));
+document.addEventListener("visibilitychange", onVisibility);
 $("#addUserForm").addEventListener("submit", onAddUser);
 $("#userRows").addEventListener("click", onUserRowsClick);
 $("#copyInviteBtn").addEventListener("click", onCopyInvite);

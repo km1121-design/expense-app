@@ -2,11 +2,14 @@
 <html lang="ja">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>経費申請</title>
     <meta name="theme-color" content="#ffffff" />
-    <!-- ホーム画面に置いたときのアイコン。manifest は付けないこと（iPhone で単独のアプリ扱いになり、
-         Safari で覚えた接続先と利用コードが引き継がれず、入れ直しになる） -->
+    <!-- ホーム画面に置くと、全画面のアプリとして開く。iPhone では Safari と記憶が別になるので、
+         最初の1回は案内文の貼り付け（inviteRow）で接続先と利用コードを入れる -->
+    <link rel="manifest" href="manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="経費申請" />
     <link rel="icon" type="image/png" href="icon-192.png" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
     <link rel="stylesheet" href="app.css" />
@@ -24,6 +27,12 @@
     <main id="loginView" hidden>
       <form class="card" id="loginForm">
         <h2 id="loginTitle">ログイン</h2>
+        <!-- 案内文をまるごと貼り付けてログイン（接続先がまだ分からないとき） -->
+        <div class="field" id="inviteRow" hidden>
+          <label for="inviteText">届いた案内文を貼り付けてください</label>
+          <textarea id="inviteText" rows="4" autocomplete="off" spellcheck="false"
+                    placeholder="長押しして「ペースト」。案内文でもリンクだけでもログインできます"></textarea>
+        </div>
         <label id="endpointRow" hidden>
           WebアプリURL（…/exec）
           <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" />
@@ -39,6 +48,7 @@
           <label>パスワード<input id="loginPw" type="password" autocomplete="current-password" /></label>
         </div>
         <button class="btn" type="submit" id="loginSubmit">ログイン</button>
+        <button type="button" class="link" id="inviteModeBtn" hidden></button>
         <button type="button" class="link" id="loginModeBtn">IDとパスワードでログイン（管理者）</button>
         <p class="err" id="loginErr"></p>
       </form>
@@ -141,6 +151,11 @@
         </form>
         <!-- 今月の自分の申請（申請が記録されたことを、その場で確かめられるように） -->
         <button type="button" class="mine" id="mineSummary" hidden></button>
+        <!-- スマホのブラウザで開いているときだけ出す -->
+        <div class="install" id="installBar" hidden>
+          <button type="button" class="link" id="installOpen">📱 ホーム画面に置いてアプリとして使う</button>
+          <button type="button" class="link link--muted" id="installHide" aria-label="この案内を消す">✕</button>
+        </div>
       </section>
 
       <!-- 一覧 -->
@@ -301,6 +316,29 @@
         </div>
       </section>
     </main>
+
+    <!-- ホーム画面への置き方 -->
+    <dialog class="dlg" id="installDlg" aria-labelledby="insTitle">
+      <div class="dlg__form">
+        <div class="cardHead">
+          <h2 id="insTitle">アプリとして使う</h2>
+          <button type="button" class="link link--muted" id="insClose">閉じる</button>
+        </div>
+        <ol class="steps" id="insIos">
+          <li>ログイン情報をコピーします
+            <button type="button" class="btn btn--ghost" id="insCopy">ログイン情報をコピー</button>
+            <span class="note" id="insMsg" role="status"></span>
+          </li>
+          <li>Safari の共有ボタン（□に↑）から「ホーム画面に追加」を押します</li>
+          <li>ホーム画面の「経費申請」を開き、コピーした内容を貼り付けます（最初の1回だけ）</li>
+        </ol>
+        <ol class="steps" id="insAndroid">
+          <li>Chrome の右上の「︙」を押します</li>
+          <li>「ホーム画面に追加」（または「アプリをインストール」）を押します</li>
+        </ol>
+        <p class="note" id="insNote">コピーした内容には利用コードが入っています。ほかの人には送らないでください。</p>
+      </div>
+    </dialog>
 
     <!-- 申請の修正・削除（本人と管理者） -->
     <dialog class="dlg" id="editDlg" aria-labelledby="eTitle">
